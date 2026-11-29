@@ -1,0 +1,460 @@
+// MOTHER (ESP32-WROOM-32): receives the weight over ESP-NOW and shows it
+// on a 16x2 I2C LCD and in Serial Monitor.
+// Only the mother will ever join home WiFi.
+//
+// First use: join the "LPG-Setup-XXXX" hotspot on a phone and choose the home
+// WiFi. To change the WiFi later, hold the reset button for 5 seconds.
+// Board: DOIT ESP32 DEVKIT V1 or ESP32 Dev Module.
+// Serial Monitor: 115200 baud.
+
+#include <WiFi.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+#include <Preferences.h>
+#include <WiFiManager.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+
+// ===================== CONFIG: change these =====================
+// Password for the setup hotspot (8-63 characters). This is NOT the home WiFi
+// password. Use a DIFFERENT one for each mother and print it on her label.
+const char SETUP_PASSWORD[] = "CHANGE-ME";
+
+const int RESET_BUTTON_PIN = 27;  // Push button between GPIO27 and GND
+const int STATUS_LED_PIN = 2;     // Built-in LED on many ESP32 boards
+
+const uint8_t START_CHANNEL = 1;  // Used until the mother joins a router
+
+const int LCD_SDA_PIN = 21;
+const int LCD_SCL_PIN = 22;
+
+const uint32_t STALE_AFTER_MS = 15000;  // Flag a lost signal after this long
+// ================================================================
+
+const uint32_t WIFI_ATTEMPT_MS = 10000;  // Give up on a WiFi attempt after 10 s
+const uint32_t WIFI_RETRY_MS = 60000;    // Start a new attempt every 60 s
+const uint32_t SETUP_CONNECT_SECONDS = 15;  // Time to test the details entered
+const uint32_t RESET_HOLD_MS = 5000;        // Hold the button this long to reset
+
+// Stops the build if the hotspot password's length isn't valid for WPA2
+static_assert(sizeof(SETUP_PASSWORD) >= 9 && sizeof(SETUP_PASSWORD) <= 64,
+              "SETUP_PASSWORD must be 8-63 characters");
+
+// Must be IDENTICAL in child.ino and mother.ino.
+typedef struct __attribute__((packed)) {
+  float weight_kg;     // NAN means the load cell could not be read
+  uint32_t seq;        // Goes up by 1 with every new reading
+  uint32_t uptime_ms;  // Time since the child started
+} LpgPacket;
+
+// Created in setupDisplay() once we know the LCD's address.
+// Stays nullptr if there's no LCD, and Serial Monitor still works.
+LiquidCrystal_I2C *lcd = nullptr;
+
+// The receive callback runs in the WiFi task and loop() runs in another.
+// The lock stops them from using the shared packet at the same time.
+portMUX_TYPE packetLock = portMUX_INITIALIZER_UNLOCKED;
+LpgPacket incoming;
+bool hasIncoming = false;
+
+LpgPacket latest;  // Last reading handled by loop()
+bool hasReading = false;
+bool isStale = false;
+uint32_t lastReceivedMs = 0;
+
+uint8_t espNowChannel = START_CHANNEL;  // Last known good channel
+bool wifiConnecting = false;
+bool wifiWasConnected = false;
+uint32_t wifiAttemptMs = 0;
+
+WiFiManager wifiManager;  // Runs the setup hotspot and page
+Preferences prefs;        // Flash storage: its values survive a power cycle
+String wifiSsid;          // Saved home WiFi. Empty = setup needed
+String wifiPassword;
+bool setupMode = false;       // True while the setup hotspot is open
+bool setupAttempted = false;  // The user just submitted the setup page
+
+bool buttonReady = false;  // True once the button has been seen released
+bool buttonPressed = false;
+uint32_t buttonPressedMs = 0;
+
+// ---------------------------- ESP-NOW ----------------------------
+
+// Keep this callback short: it only copies the packet. loop() does the rest.
+// The callback's first parameter changed in ESP32 core 3.x.
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+void onDataReceived(const esp_now_recv_info_t *info, const uint8_t *data, int length) {
+#else
+void onDataReceived(const uint8_t *mac, const uint8_t *data, int length) {
+#endif
+  if (length != sizeof(LpgPacket)) return;  // Not one of our packets
+  portENTER_CRITICAL(&packetLock);
+  memcpy(&incoming, data, sizeof(incoming));
+  hasIncoming = true;
+  portEXIT_CRITICAL(&packetLock);
+}
+
+// Newer cores allow only channels 1-11 by default, so ask for 1-13.
+void allowChannels1to13() {
+  wifi_country_t country = {};
+  memcpy(country.cc, "01", 2);  // "01" = no specific country
+  country.schan = 1;
+  country.nchan = 13;
+  country.policy = WIFI_COUNTRY_POLICY_MANUAL;
+  if (esp_wifi_set_country(&country) != ESP_OK) {
+    Serial.println("[WIFI] WARNING: could not enable channels 1-13");
+  }
+}
+
+uint8_t getChannel() {
+  uint8_t channel = 0;
+  wifi_second_chan_t second;
+  esp_wifi_get_channel(&channel, &second);
+  return channel;
+}
+
+// ------------------------- SETUP HOTSPOT -------------------------
+
+// WiFiManager calls this when the user submits the setup page.
+void onSetupSubmitted() {
+  setupAttempted = true;
+  Serial.println("[SETUP] Testing the WiFi details...");
+}
+
+// WiFiManager calls this ONLY after the new WiFi details work, so a mistyped
+// password is never saved. Never print the password.
+void onSetupConnected() {
+  // Read the details that just worked. A name or password that fills its whole
+  // field has no end marker (\0), so copy each one into a slightly bigger buffer.
+  wifi_config_t config = {};
+  esp_wifi_get_config(WIFI_IF_STA, &config);
+  char ssid[sizeof(config.sta.ssid) + 1] = {};
+  char password[sizeof(config.sta.password) + 1] = {};
+  memcpy(ssid, config.sta.ssid, sizeof(config.sta.ssid));
+  memcpy(password, config.sta.password, sizeof(config.sta.password));
+  wifiSsid = ssid;
+  wifiPassword = password;
+
+  // Save the name last, and only if the password was saved. Open networks have
+  // no password.
+  bool passwordSaved = prefs.putString("pass", wifiPassword) > 0 || wifiPassword.length() == 0;
+  if (!passwordSaved || prefs.putString("ssid", wifiSsid) == 0) {
+    Serial.println("[SETUP] ERROR: could not save. Setup will be needed after a restart.");
+  } else {
+    Serial.printf("[SETUP] Connected. Saved WiFi: %s\n", wifiSsid.c_str());
+  }
+}
+
+// WiFiManager also has pages for uploading firmware, erasing settings and more.
+// Hiding their buttons isn't enough, so we block the addresses too.
+// WiFiManager calls this before adding its own pages, so our rules come first.
+void blockExtraPages() {
+  const char *pages[] = {"/update", "/u", "/erase", "/restart", "/exit",
+                         "/close", "/info", "/param", "/paramsave"};
+  for (const char *page : pages) {
+    wifiManager.server->on(page, []() {
+      wifiManager.server->send(404, "text/plain", "Not found");
+    });
+  }
+}
+
+// Must run BEFORE esp_now_init(), because WiFiManager changes the radio mode.
+void startSetupHotspot() {
+  uint8_t mac[6];
+  WiFi.macAddress(mac);
+  char name[20];
+  snprintf(name, sizeof(name), "LPG-Setup-%02X%02X", mac[4], mac[5]);
+
+  const char *menu[] = {"wifi"};  // Show only the WiFi button
+  wifiManager.setMenu(menu, 1);
+  wifiManager.setTitle("LPG Monitor Setup");
+  wifiManager.setDebugOutput(false);  // Keep WiFi details out of the log
+  wifiManager.setConfigPortalBlocking(false);  // Let loop() keep running
+  wifiManager.setSaveConnectTimeout(SETUP_CONNECT_SECONDS);
+  wifiManager.setWiFiAPChannel(START_CHANNEL);
+  wifiManager.setPreSaveConfigCallback(onSetupSubmitted);
+  wifiManager.setSaveConfigCallback(onSetupConnected);
+  wifiManager.setWebServerCallback(blockExtraPages);
+
+  WiFi.mode(WIFI_AP_STA);
+  wifiManager.startConfigPortal(name, SETUP_PASSWORD);
+
+  // WiFiManager turns station mode off here. Turn it back on, because the
+  // child sends to the mother's STATION MAC.
+  bool stationOn = WiFi.mode(WIFI_AP_STA);
+  delay(100);
+  allowChannels1to13();
+
+  if (!stationOn || !wifiManager.getConfigPortalActive() || WiFi.softAPSSID() != name) {
+    Serial.println("[SETUP] ERROR: the hotspot failed to start. Restarting...");
+    delay(3000);
+    ESP.restart();
+  }
+
+  setupMode = true;
+  Serial.printf("[SETUP] Join the hotspot \"%s\" (password on the label)\n", name);
+  Serial.println("[SETUP] If no page opens, go to http://192.168.4.1");
+  showLines("Set up WiFi:", name);
+}
+
+void updateSetupHotspot() {
+  // This can pause loop() while scanning or testing WiFi. The ESP-NOW callback
+  // still runs, but readings may be missed when the radio changes channel.
+  bool connected = wifiManager.process();
+
+  if (connected) {
+    setupMode = false;  // WiFiManager has closed the hotspot
+    Serial.println("[SETUP] Done. Hotspot closed.");
+  } else if (!wifiManager.getConfigPortalActive()) {
+    Serial.println("[SETUP] The hotspot closed early. Restarting...");
+    delay(500);
+    ESP.restart();
+  } else if (setupAttempted) {
+    WiFi.disconnect();  // Stop trying. The hotspot stays open.
+    Serial.println("[SETUP] Could not connect. Check the details and try again.");
+  }
+  setupAttempted = false;
+}
+
+// ----------------------------- WIFI ------------------------------
+
+void startWifiAttempt() {
+  Serial.printf("[WIFI] Connecting to %s...\n", wifiSsid.c_str());
+  WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
+  wifiConnecting = true;
+  wifiAttemptMs = millis();
+}
+
+// After setup, this never waits for WiFi, so readings still work when the
+// router is off. We handle retries ourselves because constant scanning keeps
+// changing the channel, which would interrupt ESP-NOW.
+void updateWifi() {
+  if (setupMode) {
+    updateSetupHotspot();
+    return;
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    uint8_t channel = getChannel();
+    if (!wifiWasConnected || channel != espNowChannel) {
+      Serial.printf("[WIFI] Connected, IP %s, channel %u\n",
+                    WiFi.localIP().toString().c_str(), channel);
+    }
+    espNowChannel = channel;  // The router decides the channel
+    wifiWasConnected = true;
+    wifiConnecting = false;
+    return;
+  }
+
+  if (wifiWasConnected) {
+    wifiWasConnected = false;
+    Serial.println("[WIFI] Connection lost");
+    startWifiAttempt();
+  } else if (wifiConnecting && millis() - wifiAttemptMs >= WIFI_ATTEMPT_MS) {
+    WiFi.disconnect();  // Stop scanning so ESP-NOW can use one channel
+    wifiConnecting = false;
+    Serial.printf("[WIFI] Not connected. ESP-NOW stays on channel %u. Will retry.\n",
+                  espNowChannel);
+  } else if (!wifiConnecting && millis() - wifiAttemptMs >= WIFI_RETRY_MS) {
+    startWifiAttempt();
+  }
+
+  // Between attempts, stay on the last known good channel
+  if (!wifiConnecting && getChannel() != espNowChannel) {
+    esp_wifi_set_channel(espNowChannel, WIFI_SECOND_CHAN_NONE);
+  }
+}
+
+// ------------------------- BUTTON AND LED ------------------------
+
+// Hold for 5 seconds to erase the saved WiFi and open the setup hotspot.
+void checkResetButton() {
+  if (digitalRead(RESET_BUTTON_PIN) == HIGH) {  // Released
+    buttonReady = true;
+    buttonPressed = false;
+    return;
+  }
+  // Ignore a button held since startup, so it can't cause repeated resets
+  if (!buttonReady) return;
+
+  if (!buttonPressed) {
+    buttonPressed = true;
+    buttonPressedMs = millis();
+    Serial.println("[BUTTON] Keep holding for 5 seconds to reset the WiFi");
+  } else if (millis() - buttonPressedMs >= RESET_HOLD_MS) {
+    Serial.println("[BUTTON] Erasing the saved WiFi and restarting...");
+    showLines("WiFi reset", "Restarting...");
+    prefs.clear();  // Erases only the mother's saved WiFi
+    delay(1000);
+    ESP.restart();
+  }
+}
+
+// Fast blink = setup hotspot open, slow blink = no WiFi, on = connected
+void updateStatusLed() {
+  bool on;
+  if (setupMode) {
+    on = (millis() / 200) % 2;
+  } else if (WiFi.status() == WL_CONNECTED) {
+    on = true;
+  } else {
+    on = (millis() / 1000) % 2;
+  }
+  digitalWrite(STATUS_LED_PIN, on ? HIGH : LOW);
+}
+
+// ---------------------------- DISPLAY ----------------------------
+
+// Returns the LCD's I2C address, or 0 if none is found. LCD backpacks use
+// 0x20-0x27 or 0x38-0x3F, so we don't need to hard-code the address.
+uint8_t findLcdAddress() {
+  for (uint8_t address = 0x20; address <= 0x3F; address++) {
+    if (address == 0x28) address = 0x38;  // Skip addresses LCDs don't use
+    Wire.beginTransmission(address);
+    if (Wire.endTransmission() == 0) return address;
+  }
+  return 0;
+}
+
+// Pads each line to 16 characters so old text doesn't stay on screen.
+void showLines(const char *line1, const char *line2) {
+  if (lcd == nullptr) return;  // No LCD: use Serial Monitor only
+  char padded[17];
+  snprintf(padded, sizeof(padded), "%-16s", line1);
+  lcd->setCursor(0, 0);
+  lcd->print(padded);
+  snprintf(padded, sizeof(padded), "%-16s", line2);
+  lcd->setCursor(0, 1);
+  lcd->print(padded);
+}
+
+void setupDisplay() {
+  Wire.begin(LCD_SDA_PIN, LCD_SCL_PIN);
+  uint8_t address = findLcdAddress();
+  if (address == 0) {
+    Serial.println("[LCD] Not found. Check the wiring, then restart. Using Serial only.");
+    return;
+  }
+  Serial.printf("[LCD] Found at 0x%02X\n", address);
+  lcd = new LiquidCrystal_I2C(address, 16, 2);
+  lcd->init();
+  lcd->backlight();
+  showLines("LPG Monitor", "Waiting...");
+}
+
+// ---------------------------- READINGS ---------------------------
+
+void handleReading(const LpgPacket &packet) {
+  lastReceivedMs = millis();
+
+  // The child's channel search can send the same reading more than once
+  bool duplicate = hasReading && packet.seq == latest.seq &&
+                   packet.uptime_ms == latest.uptime_ms;
+  if (duplicate && !isStale) return;
+
+  if (isStale && hasReading) Serial.println("[DATA] Readings are arriving again");
+  if (hasReading && packet.uptime_ms < latest.uptime_ms) {
+    Serial.println("[DATA] The child restarted");
+  } else if (hasReading && packet.seq > latest.seq + 1) {
+    Serial.printf("[DATA] Missed %lu reading(s)\n",
+                  (unsigned long)(packet.seq - latest.seq - 1));
+  }
+
+  latest = packet;
+  hasReading = true;
+  isStale = false;
+
+  Serial.printf("[RECV] ch=%u seq=%lu weight=%.2f kg child_uptime=%lu ms\n",
+                getChannel(), (unsigned long)packet.seq, packet.weight_kg,
+                (unsigned long)packet.uptime_ms);
+
+  char line1[17];
+  char line2[17];
+  if (isnan(packet.weight_kg)) {
+    snprintf(line1, sizeof(line1), "Scale error");
+  } else {
+    snprintf(line1, sizeof(line1), "Weight:%6.2f kg", packet.weight_kg);
+  }
+  snprintf(line2, sizeof(line2), "OK  #%lu", (unsigned long)packet.seq);
+  showLines(line1, line2);
+
+  // LATER: queue the Firebase upload (/devices/<mother-MAC>/) here.
+  // Don't upload inside onDataReceived(): it must stay short.
+}
+
+void checkForStaleData() {
+  if (isStale || millis() - lastReceivedMs < STALE_AFTER_MS) return;
+  isStale = true;
+  Serial.printf("[DATA] WARNING: no readings for %lu seconds\n",
+                (unsigned long)(STALE_AFTER_MS / 1000));
+  showLines("NO CHILD SIGNAL", hasReading ? "Reading is old" : "Check the child");
+}
+
+// ------------------------- SETUP AND LOOP ------------------------
+
+void setup() {
+  Serial.begin(115200);
+  delay(500);
+  Serial.println("\n=== LPG MOTHER ===");
+  pinMode(RESET_BUTTON_PIN, INPUT_PULLUP);
+  pinMode(STATUS_LED_PIN, OUTPUT);
+  setupDisplay();
+
+  // Load the saved home WiFi, if there is one
+  if (!prefs.begin("lpg-mother", false)) {
+    Serial.println("[ERROR] Could not open the saved settings");
+  }
+  if (prefs.isKey("ssid")) {
+    wifiSsid = prefs.getString("ssid", "");
+    wifiPassword = prefs.getString("pass", "");
+  }
+
+  // Must come before WiFi.mode(). It stops the WiFi library from saving
+  // untested details to flash. onSetupConnected() saves them once they work.
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(false);  // updateWifi() handles retries
+  WiFi.setSleep(false);          // WiFi power saving can make us miss packets
+  delay(100);
+  allowChannels1to13();
+  esp_wifi_set_channel(START_CHANNEL, WIFI_SECOND_CHAN_NONE);
+
+  Serial.printf("[INFO] Station MAC: %s\n", WiFi.macAddress().c_str());
+  Serial.printf("[INFO] Channel: %u, saved WiFi: %s\n", getChannel(),
+                wifiSsid.length() > 0 ? wifiSsid.c_str() : "none");
+
+  if (wifiSsid.length() == 0) startSetupHotspot();  // Must be before ESP-NOW
+
+  if (esp_now_init() != ESP_OK) {
+    showLines("ESP-NOW ERROR", "Restart mother");
+    while (true) {
+      Serial.println("[ERROR] ESP-NOW failed to start. Restart the board.");
+      delay(3000);
+    }
+  }
+  esp_now_register_recv_cb(onDataReceived);
+
+  lastReceivedMs = millis();
+  if (!setupMode) startWifiAttempt();
+}
+
+void loop() {
+  updateWifi();
+  checkResetButton();
+  updateStatusLed();
+
+  // Copy the packet inside the lock, then handle it outside the lock
+  LpgPacket packet;
+  bool received = false;
+  portENTER_CRITICAL(&packetLock);
+  if (hasIncoming) {
+    packet = incoming;
+    hasIncoming = false;
+    received = true;
+  }
+  portEXIT_CRITICAL(&packetLock);
+
+  if (received) handleReading(packet);
+  checkForStaleData();
+  delay(10);
+}
