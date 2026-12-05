@@ -1,12 +1,12 @@
 # LPG Monitor: Child and Mother over ESP-NOW
 
-The **child** (ESP32-S) reads the load cell and sends the weight to the **mother** (ESP32-WROOM-32) over ESP-NOW. The mother shows it on an LCD. Only the mother will ever join home WiFi.
+The **child** (ESP32-S) reads the load cell, an MQ-135 gas module and an ADXL345 tilt sensor, and sends them to the **mother** (ESP32-WROOM-32) over ESP-NOW. The mother shows the weight on an LCD. Only the mother will ever join home WiFi.
 
 > **Safety: do not put an LPG cylinder on the 10 kg load cell.**
 > The load cell carries the gas, the steel cylinder and the platform. Our data contract's sample reading is already 20.2 kg. Too much weight can permanently damage the load cell or make the platform collapse.
 > - Test with objects. Keep the **total load, including the platform, below 10 kg**. Taring hides the platform's weight, but the load cell still carries it.
 > - Before using a real cylinder, switch to a stable platform rated well above the full load (for example, 4 x 50 kg sensors for a typical household cylinder). Then update `LOAD_CELL_MAX_KG` and calibrate again.
-> - This system measures weight. It is **not** a gas leak detector.
+> - **The gas alarm is not a certified LPG detector.** The MQ-135 is an air-quality sensor, and it reacts only weakly to LPG (propane and butane). Keep a proper LPG alarm near the cylinder. For a project that detects LPG leaks, use an MQ-2, MQ-5 or MQ-6 instead.
 
 ## How it works
 
@@ -59,7 +59,7 @@ Open **Library Manager** and install:
 
 Other libraries have similar names, so check the author. If `LiquidCrystal_I2C` 1.1.4 by Frank de Brabander is already installed, you can keep it. You may see a warning that the LCD library is made for `avr`. That warning alone doesn't stop the code from compiling.
 
-`WiFi`, `esp_now`, `esp_wifi`, `Preferences` and `Wire` come with the ESP32 core.
+`WiFi`, `esp_now`, `esp_wifi`, `Preferences` and `Wire` come with the ESP32 core. The child reads the ADXL345 directly, so it doesn't need another library.
 
 ## 3. Wiring
 
@@ -71,10 +71,10 @@ Other libraries have similar names, so check the author. If `LiquidCrystal_I2C` 
 |---|---|
 | VCC | **3V3** (not 5V, so DT stays at a safe voltage) |
 | GND | GND |
-| DT / DOUT | GPIO16 |
-| SCK | GPIO17 |
+| DT / DOUT | GPIO32 (**D32** on many boards) |
+| SCK | GPIO33 (**D33** on many boards) |
 
-On some ESP-32S boards, GPIO16 and GPIO17 are labelled **RX2** and **TX2**. If your board doesn't have these pins or uses them for something else, choose other pins and update CONFIG.
+If your HX711 board has both **VCC** and **VDD** pins, connect both to 3V3. To use other pins, update `HX711_DT_PIN` and `HX711_SCK_PIN` in CONFIG. Don't use GPIO34-39 for DT: they have no internal pull-up.
 
 | HX711 | Common 4-wire load cell colour |
 |---|---|
@@ -84,6 +84,40 @@ On some ESP-32S boards, GPIO16 and GPIO17 are labelled **RX2** and **TX2**. If y
 | A+ | Green |
 
 **Colours vary**, so check your load cell's datasheet. Fix one end of the cell firmly and put the load on the other end, in the direction of its arrow. Nothing else should touch the part that bends.
+
+### Child: ADXL345 tilt sensor
+
+| ADXL345 | Child |
+|---|---|
+| VCC | 3V3 |
+| GND | GND |
+| SDA | GPIO21 |
+| SCL | GPIO22 |
+| CS | 3V3 (selects I2C) |
+| SDO | GND (sets the address to `0x53`) |
+
+Fix the sensor firmly to the cylinder or its holder, so it tilts with the cylinder. It can face any direction, because you save the upright position after mounting it (section 7).
+
+### Child: MQ-135 gas module
+
+| MQ-135 module | Connect to |
+|---|---|
+| VCC | 5V from the separate power module |
+| GND | GND of the power module **and** a GND pin on the child |
+| DO | GPIO34 |
+| AO | Not connected |
+
+**Connect the grounds together**, or GPIO34 can't read DO reliably.
+
+**Check DO's voltage before connecting it to GPIO34.** Many modules pull DO up to their own VCC, so a module on 5V can put 4-5V on GPIO34 and damage the ESP32. With the module on and no gas, measure from DO to GND:
+- **3.3V or less:** connect it directly.
+- **More than 3.3V:** don't connect it directly. Use one of these:
+  - **Level shifter:** a spare channel of a two-way level shifter, like the one for the mother's LCD. Connect HV to the module's 5V and LV to the child's 3V3. DO goes to the HV side and GPIO34 to the LV side.
+  - **Two resistors:** 10 kΩ between DO and GPIO34, and 20 kΩ between GPIO34 and GND.
+
+  Then check that GPIO34 reads **between 2.5V and 3.3V** with no gas. Above 3.3V isn't safe. Below about 2.5V, the ESP32 may not read it reliably.
+
+GPIO34 can only be used as an input, and it has no pull-up resistor. The module drives DO itself, so that's fine.
 
 ### Mother: 16x2 I2C LCD
 
@@ -103,23 +137,35 @@ Without a level shifter, power the LCD from **3V3**, never 5V. Some LCDs will lo
 
 The LCD is optional. Without it, everything still appears in Serial Monitor.
 
-### Mother: reset button and status LED
+### Mother: reset button, LEDs and buzzer
 
 | Part | Connect to |
 |---|---|
 | Push button, one side | GPIO27 (**D27** on many boards) |
 | Push button, other side | GND |
+| Alarm LED, long leg (+) | GPIO25, through a 220-330 Ω resistor |
+| Alarm LED, short leg (-) | GND |
+| Active buzzer, + or I/O | GPIO19 |
+| Active buzzer, - | GND (a 3-pin module's VCC goes to 3V3) |
 | Status LED | GPIO2, which is the built-in LED on many boards |
 
 The button doesn't need a resistor. With a 4-leg button, use two **diagonally opposite** legs. Mount it where users can reach it without opening the case. No button yet? For testing, use a jumper wire to connect GPIO27 to **GND** (never to 3V3 or 5V).
 
-| LED | Meaning |
+**Buzzer:** a 3-pin buzzer module has its own transistor, so it's safe on GPIO19. A bare 2-pin buzzer may draw more current than an ESP32 pin should supply (about 20 mA), so check its rating or drive it through a transistor. The mother gives a short beep at startup. If yours stays on instead and goes quiet during alarms, it's a "low-level trigger" module: set `BUZZER_ACTIVE_HIGH` to `false`.
+
+**The alarm LED (GPIO25)** flashes in time with the buzzer during an alarm (section 7), and is off when there's no alarm.
+
+**The status LED (GPIO2)** shows the WiFi status:
+
+| Status LED | Meaning |
 |---|---|
 | Fast blinking | The setup hotspot is open |
 | Slow blinking | Not connected to WiFi; still trying |
 | Always on | Connected to WiFi (this doesn't mean the internet is working) |
 
-The LED may pause briefly while the mother scans or tests a WiFi connection.
+The LEDs may pause briefly while the mother scans or tests a WiFi connection.
+
+**The reset button:** tap it to silence the buzzer for 5 minutes. Hold it for 5 seconds to reset the WiFi (section 5).
 
 ## 4. Upload and run
 
@@ -140,12 +186,15 @@ The LED may pause briefly while the mother scans or tests a WiFi connection.
    Child, on its first run (a nearby channel may also receive some probes):
 
    ```text
+   [GAS] Warming up for 60 seconds
+   [TILT] ADXL345 found
+   [TILT] Upright not saved. Stand the cylinder upright, then send: u
    [SEARCH] Looking for the mother on channels 1-13...
    [SEARCH] Channel 1: 3/3 delivered
    [SEARCH] Channel 2: 0/3 delivered
    ...
    [SEARCH] Mother found. Using channel 1
-   [SEND] ch=1 seq=2 weight=1.25 kg delivery=OK
+   [SEND] ch=1 seq=2 weight=1.25 kg gas=warming up tilt=upright not saved delivery=OK
    ```
 
    Mother:
@@ -153,10 +202,26 @@ The LED may pause briefly while the mother scans or tests a WiFi connection.
    ```text
    [INFO] Channel: 1, saved WiFi: none
    [SETUP] Join the hotspot "LPG-Setup-7648" (password on the label)
-   [RECV] ch=1 seq=2 weight=1.25 kg child_uptime=7200 ms
+   [RECV] ch=1 seq=2 weight=1.250 kg gas=warming up tilt=upright not saved child_uptime=7200 ms
    ```
 
-The LCD shows the weight and reading number. After 15 seconds without readings, it shows **NO CHILD SIGNAL**. If the child can't read the HX711, it shows **Scale error**.
+The LCD shows:
+
+```text
++----------------+
+|320 g    20 days|   gas left, and the estimated days until empty
+|Child: ONLINE   |   OFFLINE after 15 seconds without readings
++----------------+
+```
+
+- **Days left** = gas left ÷ `DAILY_USAGE_G` (16 g a day), the same formula as the dashboard. It's an estimate, not measured usage.
+- **While the child is offline,** line 1 keeps the last weight it sent.
+- **During an alarm,** line 2 switches between the alarm, such as `GAS LEAK!`, and the child's connection every 2 seconds.
+- **Line 1 shows a message instead** if the child can't read the HX711 (**Scale error**) or the cylinder is lifted off (**No cylinder**).
+
+Sensor notes such as `gas=warming up` or `tilt=upright not saved` appear only in Serial Monitor.
+
+**Always upload both sketches after changing the data they send.** An old mother ignores the new child's packets. A new mother logs `Ignored a 12-byte packet` if the child still runs the old code.
 
 To see both logs at once, use a separate serial monitor or computer for the second board.
 
@@ -174,7 +239,7 @@ Users don't need to change any code or open the case. **The child never needs th
    - **Always on:** the WiFi works and setup is done. The hotspot closes, and the mother reconnects by herself after a restart. If Serial Monitor shows `could not save`, she'll need to be set up again after a restart.
    - **Still blinking fast:** it didn't connect. Join the hotspot again and check the details. **Details that don't work aren't saved.**
 
-**To change the WiFi:** with the mother already on, hold the reset button for 5 seconds, then release it. She erases her saved WiFi, restarts and opens the hotspot. The child's saved channel, tare and calibration aren't affected.
+**To change the WiFi:** with the mother already on, hold the reset button for 5 seconds, then release it. She erases her saved WiFi, restarts and opens the hotspot. The child's saved channel, tare, calibration and upright position aren't affected.
 
 **If the router is off:** the mother keeps her saved WiFi and tries again about once a minute. **The hotspot stays closed.** If the WiFi name or password changes, use the reset button.
 
@@ -188,10 +253,10 @@ You need an object with a known weight, such as 2 kg. **The object and platform 
 
 Set the MAC and upload the child first. Calibration doesn't need the mother to be on, but commands may respond a few seconds late while the child searches for her.
 
-1. Put the **empty** platform in its final position and wait about a minute for it to settle.
+1. Put the platform in its final position with the **empty cylinder** on it, and wait about a minute for it to settle. The weight is then the gas alone, which the mother's LPG levels need (section 7).
 2. In the child's Serial Monitor, send `t`. Wait for `Tare saved`.
 3. Place the known weight on the platform and wait for it to settle.
-4. Send `c` followed by the weight in kg. For 2 kg, send `c2.0`.
+4. Send `c` followed by the weight in kg. For 2 kg, send `c2.0`. For the 500 g miniature, a weight close to 500 g gives the best accuracy: for 500 g, send `c0.5`.
 5. Copy the printed `CALIBRATION_FACTOR` line into CONFIG and upload again. A negative number is fine: it means the signal direction is reversed. If it's close to 0, check the wiring and make sure the weight is on the platform.
 6. Check the result with a **different** known weight. If it's wrong, repeat these steps.
 
@@ -202,9 +267,60 @@ factor = (reading with weight - empty reading) / known weight in kg
 weight = (current reading - empty reading) / factor
 ```
 
-The tare is saved in flash, so restarting the child with something on the scale **doesn't reset the weight to zero**. Only send `t` when the platform is empty. If you change the load cell, HX711 or platform, tare and calibrate again. A normal upload keeps the saved values. **Erase All Flash Before Sketch Upload** deletes the saved tare and channel.
+The tare is saved in flash, so restarting the child with something on the scale **doesn't reset the weight to zero**. Only send `t` with the empty cylinder on the platform. If you change the load cell, HX711 or platform, tare and calibrate again. A normal upload keeps the saved values. **Erase All Flash Before Sketch Upload** deletes the saved tare, channel and upright position.
 
-## 7. Test plan
+## 7. Alarms
+
+The child checks for gas and tilt. The mother checks the LPG level and does all the warning: buzzer, alarm LED and LCD.
+
+The gas and tilt alarms start or end only after their condition lasts **2 seconds** (`ALARM_CONFIRM_MS`), so a bump or a short blip doesn't count. When either alarm starts or ends, the child sends straight away instead of waiting for the next reading.
+
+### Tilt
+
+1. Mount the ADXL345 (section 3), then stand the cylinder or test object **upright and still**.
+2. In the child's Serial Monitor, send `u`. Wait for `Upright position saved`.
+3. Tilt it more than 15° and hold it there. After 2 seconds, the child shows `[TILT] ALARM`.
+4. Stand it back up. Once it's been within 10° of upright for 2 seconds, the alarm clears. The 5° gap stops the alarm switching on and off near the limit.
+
+The upright position is saved in flash like the tare. Send `u` again if you move or remount the sensor. To change the limit, edit `TILT_ALARM_DEG` in CONFIG.
+
+### Gas
+
+1. Turn on the child. For the first 60 seconds it shows `gas=warming up` and ignores the module while its heater warms up (`GAS_WARMUP_MS`). **A brand-new MQ-135 needs to run for 24-48 hours** before its readings settle, so do that before you set the level.
+2. In clean air, turn the blue screw on the module until its **DO LED** just turns off. Turning it the other way makes the sensor more sensitive.
+3. To test, turn the screw until the DO LED turns on. After 2 seconds, the child shows `[GAS] ALARM` and the mother shows `[ALERT] GAS sensed at the child`. Then turn it back.
+
+The level is set only by the screw. The code just reads whether DO says "gas". If the child shows `gas=ALARM` while the DO LED is off, your module works the other way round: set `GAS_ACTIVE_LOW` to `false` in CONFIG.
+
+### LPG level (mother)
+
+Tare the child with the **empty cylinder** on the platform (section 6), so the weight it sends is the gas left. Set these in the mother's CONFIG:
+
+| Level | Starts at | Ends at |
+|---|---|---|
+| Full | 500 g | - |
+| Low (`LOW_LPG_G`), 10% | 50 g or less | 75 g or more |
+| Critical (`CRITICAL_LPG_G`), 5% | 25 g or less | 50 g or more (then it's low) |
+
+Each level ends 25 g (5%) above where it starts, so a reading that wobbles around a limit doesn't switch the alarm on and off. The level isn't updated while the cylinder is tilted or the scale shows an error, because the weight is wrong then. Below -20 g (`NO_CYLINDER_G`), the cylinder has been lifted off: the LCD shows **No cylinder**, and it doesn't count as empty.
+
+### How the mother warns
+
+Only the most serious alarm sounds. When it ends, the next one takes over.
+
+| Alarm | Buzzer and alarm LED (GPIO25) | LCD line 2 |
+|---|---|---|
+| 1. Gas | Fast beeping, nonstop | `GAS LEAK!` |
+| 2. Tilt | Beep-beep, every second | `TILTED!` |
+| 3. Critical LPG | 2 short beeps and 1 long beep, every 10 seconds | `CRITICAL LPG` |
+| 4. Low LPG | 2 long beeps, every 10 seconds | `LOW LPG` |
+
+- **Tap the reset button** (less than 1 second) to silence the buzzer for 5 minutes. The LED and LCD keep showing the alarm. If a different alarm starts, it sounds straight away. If the same alarm is still there after 5 minutes, it beeps again. Holding the button for 1-5 seconds and then letting go does nothing.
+- **If the child stops sending,** the LCD shows **Child: OFFLINE**, and the last alarms keep going, so a gas leak isn't hidden by a lost signal. There's no extra beep for a lost signal.
+
+To change a pattern, edit `PATTERNS` in `mother.ino`.
+
+## 8. Test plan
 
 For tests 2-5, use a 2.4 GHz router whose channel you can change. Set it to a **fixed channel**, not Auto. A test router is best because changing the channel briefly disconnects everyone.
 
@@ -215,13 +331,24 @@ For tests 2-5, use a 2.4 GHz router whose channel you can change. Set it to a **
 | 3 | **Router changes channel:** set the router to channel 1 and wait for the link to recover. Then change it to 11 without touching either board. | The mother reconnects on channel 11, and the child finds her by itself. |
 | 4 | **Restart the child** by unplugging it and plugging it back in | It tries the saved channel first. The mother shows `The child restarted`, and the saved tare is still used. |
 | 5 | **Restart the mother** by unplugging her and plugging her back in | She rejoins WiFi. If 3 sends in a row fail while she's off, the child searches until it finds her again. |
-| 6 | **Child stops sending:** unplug the child for at least 20 seconds, then plug it back in | The mother's log shows `no readings for 15 seconds`, then readings return. If there's an LCD, it shows `NO CHILD SIGNAL` until they do. |
+| 6 | **Child stops sending:** unplug the child for at least 20 seconds, then plug it back in | The mother's log shows `no readings for 15 seconds`, then readings return. If there's an LCD, it shows `Child: OFFLINE` until they do. |
 | 7 | **Wrong password:** reset the WiFi, then enter the wrong password on the setup page. Restart the mother. | She shows `Could not connect`, and the hotspot stays open. After the restart, she shows `saved WiFi: none` and opens the hotspot again. |
 | 8 | **Router off:** with the WiFi saved, turn off the router for 3 minutes, then turn it back on | The hotspot stays closed. The mother keeps getting readings, with possible short gaps, then reconnects. |
-| 9 | **Reset button:** tap it, then hold it for 5 seconds | Tapping it doesn't reset anything. Holding it erases the saved WiFi and opens the hotspot. |
+| 9 | **Reset button:** with no alarm, tap it, then hold it for 5 seconds | Tapping it shows `No alarm to silence` and doesn't reset anything. Holding it erases the saved WiFi and opens the hotspot. |
 | 10 | **Blocked pages:** while on the hotspot, open `http://192.168.4.1/update` and `http://192.168.4.1/erase` | Both show `Not found` |
+| 11 | **Both boards updated:** upload the latest child and mother | The mother's `[RECV]` lines show `gas=` and `tilt=`, and she never shows `Ignored a ... packet` |
+| 12 | **Gas warm-up:** restart the child | It shows `gas=warming up` for 60 seconds, then `[GAS] Warmed up. No gas sensed.` |
+| 13 | **Gas alarm:** after warm-up, make the DO LED turn on for 3 seconds (section 7), then turn it off. Repeat for just 1 second. | The child shows `[GAS] ALARM` and then `Gas cleared`. The mother shows `[ALERT] GAS sensed at the child`. The 1-second blip doesn't start the alarm. |
+| 14 | **Tilt alarm:** after saving upright, tilt past 15° for 3 seconds, then stand it up. Also give it a quick knock. | The child shows `[TILT] ALARM`, then `[TILT] OK`. The mother shows `Cylinder TILTED`, then `upright again`. The knock doesn't start the alarm. |
+| 15 | **Tilt sensor missing:** turn off the child, disconnect the ADXL345's SDA wire, and turn it on | The child shows `ADXL345 not responding` and `tilt=no sensor`, but still sends the weight and gas |
+| 16 | **Startup:** restart the mother | One short beep. The LCD shows `LPG Monitor`, then the gas left once readings arrive. |
+| 17 | **LPG levels:** with the empty cylinder tared, put a total of 100 g on it, then change it to 40 g, then 20 g. Then go back up to 60 g, then 80 g. | 100 g: OK, and the LCD shows `100 g` and `6 days`. 40 g: `LOW LPG`, 2 long beeps every 10 s. 20 g: `CRITICAL LPG`, 2 short and 1 long beep every 10 s. 60 g: back to `LOW LPG`. 80 g: `All clear`. |
+| 18 | **Priority:** during a low or critical alarm, tilt the cylinder past 15°, then set off the gas alarm | Tilt takes over, then gas takes over. As each one ends, the alarm below it returns. |
+| 19 | **Silence:** during an alarm, tap the reset button | The buzzer stops for 5 minutes, but the LED and LCD keep showing the alarm. A new, different alarm sounds straight away. |
+| 20 | **Lifted cylinder:** lift the cylinder off the platform | The LCD shows `No cylinder` and there's no LPG alarm. Lifting it may also set off the tilt alarm. |
+| 21 | **Lost signal during an alarm:** during a gas or tilt alarm, unplug the child | After 15 seconds the LCD shows `Child: OFFLINE`, and the alarm keeps sounding |
 
-**How long it takes:** once the mother is on a stable channel, the child usually needs 3 failed sends (about 9 seconds) plus the search. If the mother's first WiFi attempt fails, she tries again about a minute after that attempt began. Allow **2-3 minutes after the router is back on** before marking a test as failed. `NO CHILD SIGNAL` may appear while they reconnect.
+**How long it takes:** once the mother is on a stable channel, the child usually needs 3 failed sends (about 9 seconds) plus the search. If the mother's first WiFi attempt fails, she tries again about a minute after that attempt began. Allow **2-3 minutes after the router is back on** before marking a test as failed. `Child: OFFLINE` may appear while they reconnect.
 
 **Why we test 1 to 11:** nearby channels overlap, so a small change such as 6 to 7 may not trigger a search.
 
@@ -229,14 +356,15 @@ Record the old channel, new channel, reconnection time, and the `seq` values bef
 
 **Never share or commit the real `SETUP_PASSWORD`**, and hide it and your WiFi name in screenshots.
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Problem | What to do |
 |---|---|
 | Upload stops at `Connecting...` | Hold **BOOT**, click Upload, and release it when writing starts. If it still fails, close other serial monitors, check the port, set the speed to 115200, and use a USB **data** cable. |
 | `Set MOTHER_MAC` keeps appearing | Paste the line from `mac_printer.ino` into `child.ino`, then upload the child again. |
 | Every channel shows `0/3` | Check that the mother is on and running `mother.ino`. Compare `MOTHER_MAC` with the **Station MAC** in her startup log. Don't use `softAPmacAddress()`: that's the access point MAC, which is different. Use the new MAC if you replace the mother board. |
-| The child shows `OK`, but the mother shows no readings | `OK` only confirms that her radio received the packet. Make sure `mother.ino` is running and that `LpgPacket` is the same in both files. |
+| The child shows `OK`, but the mother shows no readings | `OK` only confirms that her radio received the packet. Make sure the **latest** `mother.ino` is running and that `LpgPacket` is the same in both files. An old mother ignores the new, bigger packets without any message. |
+| The mother shows `Ignored a 12-byte packet` | The child still runs the old code. Upload the latest `child.ino`. If it's a different number, check that `AlertState` and `LpgPacket` are identical in both files. |
 | You can't see the `LPG-Setup-XXXX` hotspot | Check for fast blinking. If the LED is always on or blinking slowly, WiFi is already saved, so hold the reset button for 5 seconds. Also check Serial Monitor for errors. |
 | The setup page doesn't open | Stay on the hotspot, turn off mobile data and any VPN, then go to `http://192.168.4.1`. |
 | The hotspot password doesn't work | Use the mother's `SETUP_PASSWORD`, **not** the home WiFi password. Forget the hotspot on the phone, then join it again. |
@@ -249,6 +377,15 @@ Record the old channel, new channel, reconnection time, and the `seq` values bef
 | Channel 12 or 13 doesn't work | Your router or country may not allow it. Use a channel from 1-11. Both sketches turn on channels 1-13, so **check your local rules before using 12 or 13**. If they aren't allowed, change the upper limit from 13 to 11: `LAST_CHANNEL` in `child.ino` and `country.nchan` in `mother.ino`. |
 | `invalid conversion` error on an ESP-NOW callback | The callback doesn't match the core version. Keep the full `#if / #else / #endif` blocks. The receive callback changed in **core 3.x**. The send callback changed in newer cores based on **ESP-IDF 5.5+**. Examples written only for 2.x often fail on newer cores. |
 | `HX711 not responding` or `Scale error` | Check VCC, GND, DT and SCK, and make sure the pins match CONFIG. |
+| `ADXL345 not responding` or `tilt=no sensor` | Turn off the child and check VCC (3V3), GND, SDA (GPIO21), SCL (GPIO22), CS (3V3) and SDO (GND). With SDO on 3V3, the address changes and the child can't find it. |
+| `tilt=upright not saved` | Stand the cylinder upright and still, then send `u`. |
+| The tilt alarm goes off while it's upright | Make sure the sensor is fixed firmly, then send `u` again with the cylinder upright and still. |
+| No beep at startup, or the buzzer is on when it shouldn't be | Check that the buzzer is on GPIO19 and GND, and that it's an **active** buzzer. If it sounds when it should be quiet, set `BUZZER_ACTIVE_HIGH` to `false`. |
+| The alarm LED on GPIO25 never lights | Check the resistor and that the LED's long leg goes to GPIO25. Turn the LED round if it's in backwards. |
+| `LOW LPG` or `CRITICAL LPG` with a full cylinder | The tare was probably done without the empty cylinder. Put the empty cylinder on and send `t` again (section 6), then check the calibration. |
+| `No cylinder` while the cylinder is on the scale | The weight is below -20 g. Tare again with the empty cylinder on the platform. |
+| Gas alarm whenever the gas module is switched off | Expected. With no power, DO drops to 0V, which looks the same as gas. This is the safe choice: a dead sensor can't hide a leak. Keep the module powered whenever the child is on. |
+| `gas=ALARM` in clean air, or never | Adjust the module's screw (section 7). If the alarm is the opposite of the DO LED, change `GAS_ACTIVE_LOW`. Check that the module's GND is connected to the child's GND, and that DO really goes to GPIO34. |
 | The weight is stuck, jumps around or drifts | Check the load cell wires and how it's mounted, and make sure nothing touches the part that bends. Let it settle, then tare and calibrate again. |
 | `OVER THE LIMIT` | **Remove the load immediately.** If there was little or no load, check the wiring, tare and calibration. This warning relies on calibration and doesn't count the tared platform, so **it isn't a safety device**. |
 | `[LCD] Not found` | Check the wiring, then restart the mother. She finds the LCD's address by herself, and readings still appear in Serial Monitor without an LCD. |

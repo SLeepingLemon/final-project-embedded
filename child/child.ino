@@ -38,7 +38,7 @@ const uint32_t GAS_WARMUP_MS = 60000;  // Ignore the sensor while it heats up
 // ADXL345 tilt sensor on I2C (CS to 3V3, SDO to GND)
 const int TILT_SDA_PIN = 21;
 const int TILT_SCL_PIN = 22;
-const float TILT_ALARM_DEG = 30.0;  // Alarm when tilted more than this from upright
+const float TILT_ALARM_DEG = 15.0;  // Alarm when tilted more than this from upright
 
 // An alarm starts or ends only after its condition lasts this long,
 // so a bump or a short blip doesn't count.

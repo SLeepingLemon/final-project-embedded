@@ -1,9 +1,11 @@
-// MOTHER (ESP32-WROOM-32): receives the weight over ESP-NOW and shows it
-// on a 16x2 I2C LCD and in Serial Monitor.
+// MOTHER (ESP32-WROOM-32): receives the weight, gas and tilt readings over
+// ESP-NOW. Shows the gas left and any alarm on a 16x2 I2C LCD, sounds the
+// buzzer and flashes the alarm LED. Everything also appears in Serial Monitor.
 // Only the mother will ever join home WiFi.
 //
 // First use: join the "LPG-Setup-XXXX" hotspot on a phone and choose the home
 // WiFi. To change the WiFi later, hold the reset button for 5 seconds.
+// Tap the reset button to silence the buzzer for 5 minutes.
 // Board: DOIT ESP32 DEVKIT V1 or ESP32 Dev Module.
 // Serial Monitor: 115200 baud.
 
@@ -21,7 +23,22 @@
 const char SETUP_PASSWORD[] = "CHANGE-ME";
 
 const int RESET_BUTTON_PIN = 27;  // Push button between GPIO27 and GND
-const int STATUS_LED_PIN = 2;     // Built-in LED on many ESP32 boards
+const int STATUS_LED_PIN = 2;     // Built-in LED on many ESP32 boards: WiFi status
+const int ALARM_LED_PIN = 25;     // Flashes with the buzzer during an alarm, off otherwise
+const int BUZZER_PIN = 19;        // Active buzzer (beeps by itself when powered)
+const bool BUZZER_ACTIVE_HIGH = true;  // Set to false if it sounds when the pin is LOW
+
+// LPG levels, in grams of gas left (a full cylinder holds 500 g). Tare the
+// child with the EMPTY cylinder on the platform, so it sends the gas alone.
+const float LOW_LPG_G = 50;       // 10%: low alarm at or below this
+const float CRITICAL_LPG_G = 25;  // 5%: critical alarm at or below this
+const float NO_CYLINDER_G = -20;  // Below this, the cylinder has been lifted off
+
+// Average gas used per day, for the LCD's "days left" estimate (gas left / this).
+// 16 g a day matches the dashboard's default rate, scaled to a 500 g cylinder.
+const float DAILY_USAGE_G = 16;
+
+const uint32_t SILENCE_MS = 5 * 60 * 1000UL;  // A tap on the button silences this long
 
 const uint8_t START_CHANNEL = 1;  // Used until the mother joins a router
 
@@ -35,17 +52,57 @@ const uint32_t WIFI_ATTEMPT_MS = 10000;  // Give up on a WiFi attempt after 10 s
 const uint32_t WIFI_RETRY_MS = 60000;    // Start a new attempt every 60 s
 const uint32_t SETUP_CONNECT_SECONDS = 15;  // Time to test the details entered
 const uint32_t RESET_HOLD_MS = 5000;        // Hold the button this long to reset
+const uint32_t TAP_MIN_MS = 50;     // Shorter presses are just contact bounce
+const uint32_t TAP_MAX_MS = 1000;   // Longer presses aren't a tap
+const uint32_t LCD_SWAP_MS = 2000;  // During an alarm, line 2 switches this often
+
+// An LPG alarm ends only once the gas is 5% (25 g) above its limit,
+// so a reading that wobbles around the limit doesn't switch it on and off.
+const float LOW_CLEAR_G = LOW_LPG_G + 25;            // 75 g
+const float CRITICAL_CLEAR_G = CRITICAL_LPG_G + 25;  // 50 g
 
 // Stops the build if the hotspot password's length isn't valid for WPA2
 static_assert(sizeof(SETUP_PASSWORD) >= 9 && sizeof(SETUP_PASSWORD) <= 64,
               "SETUP_PASSWORD must be 8-63 characters");
+
+// Gas and tilt states. Must be IDENTICAL in child.ino and mother.ino.
+enum AlertState : uint8_t {
+  ALERT_CLEAR = 0,      // Checked: no problem
+  ALERT_ALARM = 1,      // Gas sensed, or tilted past the limit
+  ALERT_NOT_READY = 2,  // Gas: still warming up. Tilt: upright not saved yet
+  ALERT_NO_SENSOR = 3   // Tilt: the ADXL345 isn't responding
+};
 
 // Must be IDENTICAL in child.ino and mother.ino.
 typedef struct __attribute__((packed)) {
   float weight_kg;     // NAN means the load cell could not be read
   uint32_t seq;        // Goes up by 1 with every new reading
   uint32_t uptime_ms;  // Time since the child started
+  float tilt_deg;      // Angle from upright. NAN unless tilt is CLEAR or ALARM
+  uint8_t gas;         // AlertState
+  uint8_t tilt;        // AlertState
 } LpgPacket;
+
+enum LpgLevel : uint8_t { LPG_NORMAL, LPG_LOW, LPG_CRITICAL };
+
+// Ordered from least to most serious. Only the most serious one sounds.
+enum Alarm : uint8_t { ALARM_NONE, ALARM_LOW_LPG, ALARM_CRITICAL_LPG, ALARM_TILT, ALARM_GAS };
+
+// How each alarm sounds. `steps` are times in ms: on, off, on, off, on.
+// They play at the start of every cycleMs, then it's quiet until the next
+// cycle. The alarm LED flashes the same way.
+struct BeepPattern {
+  uint8_t count;       // How many steps are used
+  uint16_t steps[5];
+  uint32_t cycleMs;
+};
+const BeepPattern PATTERNS[] = {
+  {0, {}, 1},                             // ALARM_NONE
+  {3, {600, 250, 600}, 10000},            // ALARM_LOW_LPG: 2 long every 10 s
+  {5, {150, 150, 150, 250, 600}, 10000},  // ALARM_CRITICAL_LPG: 2 short, 1 long every 10 s
+  {3, {150, 150, 150}, 1000},             // ALARM_TILT: beep-beep every second
+  {1, {100}, 200},                        // ALARM_GAS: fast and nonstop
+};
 
 // Created in setupDisplay() once we know the LCD's address.
 // Stays nullptr if there's no LCD, and Serial Monitor still works.
@@ -56,11 +113,20 @@ LiquidCrystal_I2C *lcd = nullptr;
 portMUX_TYPE packetLock = portMUX_INITIALIZER_UNLOCKED;
 LpgPacket incoming;
 bool hasIncoming = false;
+volatile int wrongSizeLength = 0;  // Size of a packet that didn't match LpgPacket
 
 LpgPacket latest;  // Last reading handled by loop()
 bool hasReading = false;
 bool isStale = false;
 uint32_t lastReceivedMs = 0;
+bool displayChanged = false;  // The LCD needs redrawing
+
+uint8_t lpgLevel = LPG_NORMAL;
+bool hasCylinder = true;
+uint8_t activeAlarm = ALARM_NONE;
+uint32_t alarmStartMs = 0;  // When the current alarm's pattern started
+bool silenced = false;
+uint32_t silencedMs = 0;
 
 uint8_t espNowChannel = START_CHANNEL;  // Last known good channel
 bool wifiConnecting = false;
@@ -76,6 +142,7 @@ bool setupAttempted = false;  // The user just submitted the setup page
 
 bool buttonReady = false;  // True once the button has been seen released
 bool buttonPressed = false;
+bool holdHintShown = false;
 uint32_t buttonPressedMs = 0;
 
 // ---------------------------- ESP-NOW ----------------------------
@@ -87,7 +154,10 @@ void onDataReceived(const esp_now_recv_info_t *info, const uint8_t *data, int le
 #else
 void onDataReceived(const uint8_t *mac, const uint8_t *data, int length) {
 #endif
-  if (length != sizeof(LpgPacket)) return;  // Not one of our packets
+  if (length != sizeof(LpgPacket)) {  // Old firmware, or not one of our packets
+    wrongSizeLength = length;
+    return;
+  }
   portENTER_CRITICAL(&packetLock);
   memcpy(&incoming, data, sizeof(incoming));
   hasIncoming = true;
@@ -265,11 +335,87 @@ void updateWifi() {
   }
 }
 
-// ------------------------- BUTTON AND LED ------------------------
+// ----------------------------- ALARMS ----------------------------
 
-// Hold for 5 seconds to erase the saved WiFi and open the setup hotspot.
+const char *alarmText(uint8_t alarm) {
+  switch (alarm) {
+    case ALARM_GAS: return "GAS LEAK!";
+    case ALARM_TILT: return "TILTED!";
+    case ALARM_CRITICAL_LPG: return "CRITICAL LPG";
+    case ALARM_LOW_LPG: return "LOW LPG";
+    default: return "none";
+  }
+}
+
+void setBuzzer(bool on) {
+  digitalWrite(BUZZER_PIN, on == BUZZER_ACTIVE_HIGH ? HIGH : LOW);
+}
+
+// True while the alarm's pattern is in an "on" step.
+bool patternOn(uint8_t alarm, uint32_t elapsedMs) {
+  const BeepPattern &pattern = PATTERNS[alarm];
+  uint32_t position = elapsedMs % pattern.cycleMs;
+  for (uint8_t i = 0; i < pattern.count; i++) {
+    if (position < pattern.steps[i]) return i % 2 == 0;  // Even steps are "on"
+    position -= pattern.steps[i];
+  }
+  return false;  // Quiet for the rest of the cycle
+}
+
+// The most serious alarm in the latest reading. If the child stops sending,
+// its last alarms stay on, so a gas leak isn't hidden by a lost signal.
+uint8_t findAlarm() {
+  if (!hasReading) return ALARM_NONE;
+  if (latest.gas == ALERT_ALARM) return ALARM_GAS;
+  if (latest.tilt == ALERT_ALARM) return ALARM_TILT;
+  if (lpgLevel == LPG_CRITICAL) return ALARM_CRITICAL_LPG;
+  if (lpgLevel == LPG_LOW) return ALARM_LOW_LPG;
+  return ALARM_NONE;
+}
+
+void updateAlarm() {
+  uint8_t alarm = findAlarm();
+  if (alarm != activeAlarm) {
+    if (alarm == ALARM_NONE) {
+      Serial.println("[ALARM] All clear");
+    } else {
+      Serial.printf("[ALARM] %s\n", alarmText(alarm));
+    }
+    activeAlarm = alarm;
+    alarmStartMs = millis();  // Start the new pattern with a beep
+    silenced = false;         // A different alarm always sounds
+    displayChanged = true;
+  }
+
+  if (silenced && millis() - silencedMs >= SILENCE_MS) {
+    silenced = false;
+    alarmStartMs = millis();
+    Serial.println("[ALARM] Silence over: still active");
+  }
+  setBuzzer(!silenced && patternOn(activeAlarm, millis() - alarmStartMs));
+}
+
+void silenceAlarm() {
+  if (activeAlarm == ALARM_NONE) {
+    Serial.println("[BUTTON] No alarm to silence. Hold 5 seconds to reset the WiFi.");
+    return;
+  }
+  silenced = true;
+  silencedMs = millis();
+  Serial.printf("[BUTTON] %s silenced for %lu minutes\n", alarmText(activeAlarm),
+                (unsigned long)(SILENCE_MS / 60000));
+}
+
+// ------------------------- BUTTON AND LEDS -----------------------
+
+// Tap to silence the buzzer. Hold for 5 seconds to erase the saved WiFi and
+// open the setup hotspot.
 void checkResetButton() {
   if (digitalRead(RESET_BUTTON_PIN) == HIGH) {  // Released
+    if (buttonPressed) {
+      uint32_t heldMs = millis() - buttonPressedMs;
+      if (heldMs >= TAP_MIN_MS && heldMs < TAP_MAX_MS) silenceAlarm();
+    }
     buttonReady = true;
     buttonPressed = false;
     return;
@@ -280,8 +426,17 @@ void checkResetButton() {
   if (!buttonPressed) {
     buttonPressed = true;
     buttonPressedMs = millis();
+    holdHintShown = false;
+    return;
+  }
+
+  uint32_t heldMs = millis() - buttonPressedMs;
+  if (heldMs >= TAP_MAX_MS && !holdHintShown) {
+    holdHintShown = true;
     Serial.println("[BUTTON] Keep holding for 5 seconds to reset the WiFi");
-  } else if (millis() - buttonPressedMs >= RESET_HOLD_MS) {
+  }
+  if (heldMs >= RESET_HOLD_MS) {
+    setBuzzer(false);
     Serial.println("[BUTTON] Erasing the saved WiFi and restarting...");
     showLines("WiFi reset", "Restarting...");
     prefs.clear();  // Erases only the mother's saved WiFi
@@ -290,17 +445,23 @@ void checkResetButton() {
   }
 }
 
-// Fast blink = setup hotspot open, slow blink = no WiFi, on = connected
-void updateStatusLed() {
-  bool on;
+// Status LED (GPIO2) shows the WiFi: fast blink = setup hotspot open,
+// slow blink = no WiFi, on = connected.
+// Alarm LED (GPIO25) flashes in time with the buzzer during an alarm, and
+// keeps flashing while the buzzer is silenced. It's off when there's no alarm.
+void updateLeds() {
+  bool wifiOn;
   if (setupMode) {
-    on = (millis() / 200) % 2;
+    wifiOn = (millis() / 200) % 2;
   } else if (WiFi.status() == WL_CONNECTED) {
-    on = true;
+    wifiOn = true;
   } else {
-    on = (millis() / 1000) % 2;
+    wifiOn = (millis() / 1000) % 2;
   }
-  digitalWrite(STATUS_LED_PIN, on ? HIGH : LOW);
+  digitalWrite(STATUS_LED_PIN, wifiOn ? HIGH : LOW);
+
+  bool alarmLedOn = patternOn(activeAlarm, millis() - alarmStartMs);  // Off for ALARM_NONE
+  digitalWrite(ALARM_LED_PIN, alarmLedOn ? HIGH : LOW);
 }
 
 // ---------------------------- DISPLAY ----------------------------
@@ -344,6 +505,108 @@ void setupDisplay() {
 
 // ---------------------------- READINGS ---------------------------
 
+const char *gasText(uint8_t state) {
+  switch (state) {
+    case ALERT_CLEAR: return "ok";
+    case ALERT_ALARM: return "ALARM";
+    case ALERT_NOT_READY: return "warming up";
+    default: return "unknown";
+  }
+}
+
+const char *tiltText(uint8_t state) {
+  switch (state) {
+    case ALERT_CLEAR: return "ok";
+    case ALERT_ALARM: return "ALARM";
+    case ALERT_NOT_READY: return "upright not saved";
+    case ALERT_NO_SENSOR: return "no sensor";
+    default: return "unknown";
+  }
+}
+
+// Logs when the gas or tilt alarm starts or ends. Call before updating latest.
+void logAlertChanges(const LpgPacket &packet) {
+  bool gasWas = hasReading && latest.gas == ALERT_ALARM;
+  bool tiltWas = hasReading && latest.tilt == ALERT_ALARM;
+  if (packet.gas == ALERT_ALARM && !gasWas) Serial.println("[ALERT] GAS sensed at the child");
+  if (packet.gas != ALERT_ALARM && gasWas) Serial.println("[ALERT] Gas cleared");
+  if (packet.tilt == ALERT_ALARM && !tiltWas) Serial.println("[ALERT] Cylinder TILTED");
+  if (packet.tilt != ALERT_ALARM && tiltWas) Serial.println("[ALERT] Cylinder upright again");
+}
+
+// Moves between normal, low and critical. A level ends only once the gas is
+// clearly above its limit.
+uint8_t nextLpgLevel(uint8_t level, float grams) {
+  if (grams <= CRITICAL_LPG_G) return LPG_CRITICAL;
+  if (level == LPG_CRITICAL && grams < CRITICAL_CLEAR_G) return LPG_CRITICAL;
+  if (grams <= LOW_LPG_G) return LPG_LOW;
+  if (level != LPG_NORMAL && grams < LOW_CLEAR_G) return LPG_LOW;
+  return LPG_NORMAL;
+}
+
+void updateLpgLevel(const LpgPacket &packet) {
+  // A scale error or a tilted cylinder gives a wrong weight: keep the last level
+  if (isnan(packet.weight_kg) || packet.tilt == ALERT_ALARM) return;
+
+  float grams = packet.weight_kg * 1000;
+  bool cylinder = grams >= NO_CYLINDER_G;
+  if (cylinder != hasCylinder) {
+    Serial.println(cylinder ? "[LPG] Cylinder is back on the scale"
+                            : "[LPG] No cylinder on the scale");
+    hasCylinder = cylinder;
+  }
+
+  // A lifted cylinder isn't an empty one, so it doesn't count as low
+  uint8_t level = cylinder ? nextLpgLevel(lpgLevel, grams) : (uint8_t)LPG_NORMAL;
+  if (level == lpgLevel) return;
+  if (level == LPG_CRITICAL) {
+    Serial.printf("[LPG] CRITICAL: %.0f g left\n", grams);
+  } else if (level == LPG_LOW) {
+    Serial.printf("[LPG] LOW: %.0f g left\n", grams);
+  } else if (cylinder) {
+    Serial.printf("[LPG] Level OK: %.0f g\n", grams);
+  }
+  lpgLevel = level;
+}
+
+// Days until empty at DAILY_USAGE_G a day, like the dashboard. -1 if unknown.
+int estimateDays(float grams) {
+  if (DAILY_USAGE_G <= 0) return -1;
+  return min(999, (int)floorf(grams / DAILY_USAGE_G));
+}
+
+// Line 1: the gas left and the estimated days. Line 2: the child's connection.
+// During an alarm, line 2 switches between the alarm and the connection.
+void refreshDisplay() {
+  if (!hasReading && !isStale) return;  // Keep the startup or setup message
+
+  char line1[17];
+  if (!hasReading) {
+    snprintf(line1, sizeof(line1), "No reading yet");
+  } else if (isnan(latest.weight_kg)) {
+    snprintf(line1, sizeof(line1), "Scale error");
+  } else if (!hasCylinder) {
+    snprintf(line1, sizeof(line1), "No cylinder");
+  } else {
+    // While offline, this is the last weight the child sent
+    float grams = constrain(latest.weight_kg * 1000, 0.0f, 99999.0f);
+    int days = estimateDays(grams);
+    char weightText[9];
+    char daysText[9];
+    snprintf(weightText, sizeof(weightText), "%d g", (int)lroundf(grams));
+    if (days < 0) {
+      snprintf(daysText, sizeof(daysText), "-- days");
+    } else {
+      snprintf(daysText, sizeof(daysText), days == 1 ? "%d day" : "%d days", days);
+    }
+    snprintf(line1, sizeof(line1), "%-8s%8s", weightText, daysText);
+  }
+
+  const char *connection = isStale ? "Child: OFFLINE" : "Child: ONLINE";
+  bool showAlarm = activeAlarm != ALARM_NONE && (millis() / LCD_SWAP_MS) % 2 == 0;
+  showLines(line1, showAlarm ? alarmText(activeAlarm) : connection);
+}
+
 void handleReading(const LpgPacket &packet) {
   lastReceivedMs = millis();
 
@@ -360,23 +623,22 @@ void handleReading(const LpgPacket &packet) {
                   (unsigned long)(packet.seq - latest.seq - 1));
   }
 
+  logAlertChanges(packet);
   latest = packet;
   hasReading = true;
   isStale = false;
+  updateLpgLevel(packet);
+  displayChanged = true;
 
-  Serial.printf("[RECV] ch=%u seq=%lu weight=%.2f kg child_uptime=%lu ms\n",
-                getChannel(), (unsigned long)packet.seq, packet.weight_kg,
-                (unsigned long)packet.uptime_ms);
-
-  char line1[17];
-  char line2[17];
-  if (isnan(packet.weight_kg)) {
-    snprintf(line1, sizeof(line1), "Scale error");
+  char tiltInfo[32];
+  if (isnan(packet.tilt_deg)) {
+    snprintf(tiltInfo, sizeof(tiltInfo), "%s", tiltText(packet.tilt));
   } else {
-    snprintf(line1, sizeof(line1), "Weight:%6.2f kg", packet.weight_kg);
+    snprintf(tiltInfo, sizeof(tiltInfo), "%s (%.0f deg)", tiltText(packet.tilt), packet.tilt_deg);
   }
-  snprintf(line2, sizeof(line2), "OK  #%lu", (unsigned long)packet.seq);
-  showLines(line1, line2);
+  Serial.printf("[RECV] ch=%u seq=%lu weight=%.3f kg gas=%s tilt=%s child_uptime=%lu ms\n",
+                getChannel(), (unsigned long)packet.seq, packet.weight_kg,
+                gasText(packet.gas), tiltInfo, (unsigned long)packet.uptime_ms);
 
   // LATER: queue the Firebase upload (/devices/<mother-MAC>/) here.
   // Don't upload inside onDataReceived(): it must stay short.
@@ -387,7 +649,7 @@ void checkForStaleData() {
   isStale = true;
   Serial.printf("[DATA] WARNING: no readings for %lu seconds\n",
                 (unsigned long)(STALE_AFTER_MS / 1000));
-  showLines("NO CHILD SIGNAL", hasReading ? "Reading is old" : "Check the child");
+  displayChanged = true;
 }
 
 // ------------------------- SETUP AND LOOP ------------------------
@@ -396,9 +658,17 @@ void setup() {
   Serial.begin(115200);
   delay(500);
   Serial.println("\n=== LPG MOTHER ===");
+  pinMode(BUZZER_PIN, OUTPUT);
+  setBuzzer(false);
+  pinMode(ALARM_LED_PIN, OUTPUT);
   pinMode(RESET_BUTTON_PIN, INPUT_PULLUP);
   pinMode(STATUS_LED_PIN, OUTPUT);
   setupDisplay();
+
+  // A short beep at startup shows that the buzzer works
+  setBuzzer(true);
+  delay(100);
+  setBuzzer(false);
 
   // Load the saved home WiFi, if there is one
   if (!prefs.begin("lpg-mother", false)) {
@@ -441,7 +711,6 @@ void setup() {
 void loop() {
   updateWifi();
   checkResetButton();
-  updateStatusLed();
 
   // Copy the packet inside the lock, then handle it outside the lock
   LpgPacket packet;
@@ -455,6 +724,28 @@ void loop() {
   portEXIT_CRITICAL(&packetLock);
 
   if (received) handleReading(packet);
+
+  int wrongSize = wrongSizeLength;
+  if (wrongSize != 0) {
+    wrongSizeLength = 0;
+    Serial.printf("[DATA] Ignored a %d-byte packet (expected %u). Upload the latest "
+                  "child.ino and mother.ino.\n", wrongSize, (unsigned)sizeof(LpgPacket));
+  }
   checkForStaleData();
+
+  updateAlarm();
+  updateLeds();
+
+  // During an alarm, redraw every LCD_SWAP_MS so line 2 switches
+  static uint32_t lcdPhase = 0;
+  uint32_t phase = millis() / LCD_SWAP_MS;
+  if (activeAlarm != ALARM_NONE && phase != lcdPhase) {
+    lcdPhase = phase;
+    displayChanged = true;
+  }
+  if (displayChanged) {
+    displayChanged = false;
+    refreshDisplay();
+  }
   delay(10);
 }
