@@ -44,6 +44,9 @@ const uint8_t START_CHANNEL = 1;  // Used until the mother joins a router
 
 const int LCD_SDA_PIN = 21;
 const int LCD_SCL_PIN = 22;
+// The LCD has its own power supply. Wait this long at startup so it's fully
+// powered before we start it, or it can show random symbols.
+const uint32_t LCD_POWER_UP_MS = 4000;
 
 const uint32_t STALE_AFTER_MS = 15000;  // Flag a lost signal after this long
 // ================================================================
@@ -661,8 +664,14 @@ void setup() {
   pinMode(BUZZER_PIN, OUTPUT);
   setBuzzer(false);
   pinMode(ALARM_LED_PIN, OUTPUT);
+  digitalWrite(ALARM_LED_PIN, LOW);
   pinMode(RESET_BUTTON_PIN, INPUT_PULLUP);
   pinMode(STATUS_LED_PIN, OUTPUT);
+
+  // Let the LCD's separate power supply settle before starting the LCD
+  Serial.printf("[LCD] Waiting %lu ms for the LCD to power up...\n",
+                (unsigned long)LCD_POWER_UP_MS);
+  delay(LCD_POWER_UP_MS);
   setupDisplay();
 
   // A short beep at startup shows that the buzzer works

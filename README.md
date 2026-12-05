@@ -390,6 +390,7 @@ Record the old channel, new channel, reconnection time, and the `seq` values bef
 | `OVER THE LIMIT` | **Remove the load immediately.** If there was little or no load, check the wiring, tare and calibration. This warning relies on calibration and doesn't count the tared platform, so **it isn't a safety device**. |
 | `[LCD] Not found` | Check the wiring, then restart the mother. She finds the LCD's address by herself, and readings still appear in Serial Monitor without an LCD. |
 | The LCD lights up but shows no text | Turn the contrast screw on the back. |
+| The LCD shows random symbols | Make sure the LCD's power supply shares **GND** with the mother. Turn on the LCD's supply before or together with the mother. The mother waits `LCD_POWER_UP_MS` (4 seconds) before starting the LCD. If the supply needs longer, increase it, or press the mother's EN/RST button once the LCD is powered. If the LCD runs on 5V, SDA and SCL need a level shifter (section 3). |
 
 ## Later phases (not built yet)
 
