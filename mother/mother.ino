@@ -1,8 +1,10 @@
 // MOTHER (ESP32-WROOM-32): receives the weight, gas and tilt readings over
 // ESP-NOW. Shows the gas left and any alarm on a 16x2 I2C LCD, sounds the
 // buzzer and flashes the alarm LED. Everything also appears in Serial Monitor.
-// Only the mother will ever join home WiFi.
+// Only the mother will ever join home WiFi. Mother publishes the readings to
+// HiveMQ Cloud over MQTT.
 //
+// Before uploading: copy secrets.example.h to secrets.h and fill it in.
 // First use: join the "LPG-Setup-XXXX" hotspot on a phone and choose the home
 // WiFi. To change the WiFi later, hold the reset button for 5 seconds.
 // Tap the reset button to silence the buzzer for 5 minutes.
@@ -16,6 +18,12 @@
 #include <WiFiManager.h>
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
+#include <WiFiClientSecure.h>
+#include <MQTT.h>
+#include <ArduinoJson.h>
+#include <time.h>
+#include <sys/time.h>
+#include "secrets.h"
 
 // ===================== CONFIG: change these =====================
 // Password for the setup hotspot (8-63 characters). This is NOT the home WiFi
@@ -49,6 +57,9 @@ const int LCD_SCL_PIN = 22;
 const uint32_t LCD_POWER_UP_MS = 4000;
 
 const uint32_t STALE_AFTER_MS = 15000;  // Flag a lost signal after this long
+
+const char DEVICE_ID_OVERRIDE[] = "";  // e.g. "device-001". Empty = lpg-<this board's MAC>
+const uint32_t CLOUD_INTERVAL_MS = 300000;  // How often a reading goes to the cloud when nothing changes
 // ================================================================
 
 const uint32_t WIFI_ATTEMPT_MS = 10000;  // Give up on a WiFi attempt after 10 s
@@ -58,6 +69,15 @@ const uint32_t RESET_HOLD_MS = 5000;        // Hold the button this long to rese
 const uint32_t TAP_MIN_MS = 50;     // Shorter presses are just contact bounce
 const uint32_t TAP_MAX_MS = 1000;   // Longer presses aren't a tap
 const uint32_t LCD_SWAP_MS = 2000;  // During an alarm, line 2 switches this often
+
+const uint16_t MQTT_PORT = 8883;
+const int MQTT_KEEP_ALIVE_S = 60;
+const uint32_t MQTT_RETRY_MS = 10000;
+const int MQTT_TIMEOUT_MS = 5000;  // HiveMQ Cloud is overseas: the 1 s default can miss a QoS 1 ack
+const uint32_t TLS_HANDSHAKE_TIMEOUT_S = 15;  // The library's 120 s default could freeze loop() for 2 minutes
+const time_t JAN_1_2024 = 1704067200;  // Any earlier clock means NTP hasn't synced yet
+const char CONNECTION_TOPIC[] = "connection";
+const char TELEMETRY_TOPIC[] = "telemetry";
 
 // An LPG alarm ends only once the gas is 5% (25 g) above its limit,
 // so a reading that wobbles around the limit doesn't switch it on and off.
@@ -142,6 +162,22 @@ String wifiSsid;          // Saved home WiFi. Empty = setup needed
 String wifiPassword;
 bool setupMode = false;       // True while the setup hotspot is open
 bool setupAttempted = false;  // The user just submitted the setup page
+
+WiFiClientSecure secureClient;
+MQTTClient mqttClient(512);
+String deviceId;
+bool clockStarted = false;
+bool clockWaitShown = false;
+bool mqttWasConnected = false;
+bool mqttTried = false;
+uint32_t mqttAttemptMs = 0;
+uint64_t lastSentAtMs = 0;
+
+bool hasPublishedReading = false;
+uint32_t lastPublishedMs = 0;
+uint8_t lastPublishedGas = ALERT_CLEAR;
+uint8_t lastPublishedTilt = ALERT_CLEAR;
+uint8_t lastPublishedLevel = LPG_NORMAL;
 
 bool buttonReady = false;  // True once the button has been seen released
 bool buttonPressed = false;
@@ -336,6 +372,153 @@ void updateWifi() {
   if (!wifiConnecting && getChannel() != espNowChannel) {
     esp_wifi_set_channel(espNowChannel, WIFI_SECOND_CHAN_NONE);
   }
+}
+
+// ----------------------------- CLOUD -----------------------------
+
+String macDeviceId() {
+  String mac = WiFi.macAddress();
+  mac.replace(":", "");
+  mac.toLowerCase();
+  return "lpg-" + mac;
+}
+
+String topicPath(const char *name) {
+  return "smartlpg/v1/devices/" + deviceId + "/" + name;
+}
+
+bool isClockSynced() {
+  return time(nullptr) >= JAN_1_2024;
+}
+
+bool publishJson(const char *topicName, const JsonDocument &payload, bool retained) {
+  String message;
+  serializeJson(payload, message);
+  bool sent = mqttClient.publish(topicPath(topicName), message, retained, 1);
+  Serial.printf("[MQTT] %s %s: %s\n", sent ? "Published" : "Could not publish", topicName,
+                message.c_str());
+  return sent;
+}
+
+void setupCloud() {
+  deviceId = strlen(DEVICE_ID_OVERRIDE) > 0 ? String(DEVICE_ID_OVERRIDE) : macDeviceId();
+  Serial.printf("[INFO] Device ID: %s\n", deviceId.c_str());
+
+  secureClient.setInsecure();  // No root certificate: still encrypted, but the broker isn't verified
+  secureClient.setConnectionTimeout(MQTT_TIMEOUT_MS);  // The 30 s default would freeze loop() while the internet is down
+  secureClient.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_S);
+  mqttClient.begin(MQTT_HOST, MQTT_PORT, secureClient);
+  mqttClient.setKeepAlive(MQTT_KEEP_ALIVE_S);
+  mqttClient.setTimeout(MQTT_TIMEOUT_MS);
+  mqttClient.setWill(topicPath(CONNECTION_TOPIC).c_str(), "{\"connection\":\"offline\"}", true, 1);
+}
+
+void connectMqtt() {
+  mqttTried = true;
+  mqttAttemptMs = millis();
+  if (!mqttClient.connect(deviceId.c_str(), MQTT_USERNAME, MQTT_PASSWORD)) {
+    mqttAttemptMs = millis();  // Count the wait from the end, so loop() runs freely between slow attempts
+    Serial.printf("[MQTT] Could not connect to %s:%u (error %d, return code %d). Will retry.\n",
+                  MQTT_HOST, MQTT_PORT, (int)mqttClient.lastError(), (int)mqttClient.returnCode());
+    return;
+  }
+  mqttWasConnected = true;
+  Serial.printf("[MQTT] Connected as %s\n", deviceId.c_str());
+
+  JsonDocument online;
+  online["connection"] = "online";
+  publishJson(CONNECTION_TOPIC, online, true);
+}
+
+// Waits while the setup hotspot is open, so a slow connect can't stall the setup page.
+void updateCloud() {
+  if (setupMode || WiFi.status() != WL_CONNECTED) return;
+
+  if (!clockStarted) {
+    configTime(0, 0, "pool.ntp.org", "time.google.com");
+    clockStarted = true;
+  }
+  if (!isClockSynced()) {
+    if (!clockWaitShown) {
+      Serial.println("[TIME] Waiting for NTP...");
+      clockWaitShown = true;
+    }
+    return;
+  }
+
+  if (mqttClient.connected()) {
+    mqttClient.loop();
+    return;
+  }
+
+  if (mqttWasConnected) {
+    mqttWasConnected = false;
+    Serial.println("[MQTT] Connection lost");
+  }
+  if (!mqttTried || millis() - mqttAttemptMs >= MQTT_RETRY_MS) connectMqtt();
+}
+
+const char *gasStatus(uint8_t state) {
+  switch (state) {
+    case ALERT_CLEAR: return "normal";
+    case ALERT_ALARM: return "alarm";
+    default: return "unknown";
+  }
+}
+
+bool hasTiltAngle(uint8_t state) {
+  return state == ALERT_CLEAR || state == ALERT_ALARM;
+}
+
+// Always later than the last one, so sentAt can identify each message
+String nextSentAt() {
+  timeval now;
+  gettimeofday(&now, nullptr);
+  uint64_t nowMs = (uint64_t)now.tv_sec * 1000 + now.tv_usec / 1000;
+  lastSentAtMs = max(nowMs, lastSentAtMs + 1);
+
+  time_t seconds = lastSentAtMs / 1000;
+  tm utc;
+  gmtime_r(&seconds, &utc);
+  char text[32];
+  size_t length = strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%S", &utc);
+  snprintf(text + length, sizeof(text) - length, ".%03dZ", (int)(lastSentAtMs % 1000));
+  return text;
+}
+
+double roundTo(double value, int decimals) {
+  double scale = pow(10, decimals);
+  return round(value * scale) / scale;
+}
+
+void buildPayload(const LpgPacket &packet, JsonDocument &payload) {
+  payload["sentAt"] = nextSentAt();
+  if (!isnan(packet.weight_kg) && hasCylinder) {  // A lifted cylinder isn't an empty one
+    payload["weight"]["totalKg"] = roundTo(max(0.0f, packet.weight_kg), 3);
+  }
+  payload["gas"]["status"] = gasStatus(packet.gas);
+  if (hasTiltAngle(packet.tilt)) {
+    payload["tilt"]["angleDeg"] = roundTo(packet.tilt_deg, 1);
+    payload["tilt"]["status"] = packet.tilt == ALERT_ALARM ? "tilted" : "flat";
+  }
+}
+
+// A reading that can't be sent stays due, so the next one (about 3 s later) tries again.
+void publishReadingIfDue(const LpgPacket &packet) {
+  bool changed = packet.gas != lastPublishedGas || packet.tilt != lastPublishedTilt ||
+                 lpgLevel != lastPublishedLevel;
+  bool due = !hasPublishedReading || changed || millis() - lastPublishedMs >= CLOUD_INTERVAL_MS;
+  if (!due || !mqttClient.connected() || !isClockSynced()) return;
+
+  JsonDocument payload;
+  buildPayload(packet, payload);
+  if (!publishJson(TELEMETRY_TOPIC, payload, false)) return;
+
+  hasPublishedReading = true;
+  lastPublishedMs = millis();
+  lastPublishedGas = packet.gas;
+  lastPublishedTilt = packet.tilt;
+  lastPublishedLevel = lpgLevel;
 }
 
 // ----------------------------- ALARMS ----------------------------
@@ -643,8 +826,7 @@ void handleReading(const LpgPacket &packet) {
                 getChannel(), (unsigned long)packet.seq, packet.weight_kg,
                 gasText(packet.gas), tiltInfo, (unsigned long)packet.uptime_ms);
 
-  // LATER: queue the Firebase upload (/devices/<mother-MAC>/) here.
-  // Don't upload inside onDataReceived(): it must stay short.
+  publishReadingIfDue(packet);
 }
 
 void checkForStaleData() {
@@ -712,6 +894,7 @@ void setup() {
     }
   }
   esp_now_register_recv_cb(onDataReceived);
+  setupCloud();
 
   lastReceivedMs = millis();
   if (!setupMode) startWifiAttempt();
@@ -719,6 +902,7 @@ void setup() {
 
 void loop() {
   updateWifi();
+  updateCloud();
   checkResetButton();
 
   // Copy the packet inside the lock, then handle it outside the lock

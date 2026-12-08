@@ -56,10 +56,12 @@ Open **Library Manager** and install:
 | **HX711 Arduino Library** | Bogdan Necula, Andreas Motl | Reads the load cell amplifier |
 | **LiquidCrystal I2C** | Frank de Brabander | Controls the LCD |
 | **WiFiManager** (2.0.17) | tzapu | Runs the mother's WiFi setup hotspot and page |
+| **MQTT** (2.6.0) | Joel Gaehwiler | Publishes the mother's readings to HiveMQ Cloud |
+| **ArduinoJson** (7.x) | Benoit Blanchon | Builds the mother's MQTT messages |
 
-Other libraries have similar names, so check the author. If `LiquidCrystal_I2C` 1.1.4 by Frank de Brabander is already installed, you can keep it. You may see a warning that the LCD library is made for `avr`. That warning alone doesn't stop the code from compiling.
+Other libraries have similar names, so check the author. If `LiquidCrystal_I2C` 1.1.4 by Frank de Brabander is already installed, you can keep it. You may see a warning that the LCD library is made for `avr`. That warning alone doesn't stop the code from compiling. ArduinoJson must be version 7: version 6 doesn't compile with this code.
 
-`WiFi`, `esp_now`, `esp_wifi`, `Preferences` and `Wire` come with the ESP32 core. The child reads the ADXL345 directly, so it doesn't need another library.
+`WiFi`, `WiFiClientSecure`, `esp_now`, `esp_wifi`, `Preferences` and `Wire` come with the ESP32 core. The child reads the ADXL345 directly, so it doesn't need another library.
 
 ## 3. Wiring
 
@@ -179,7 +181,7 @@ The LEDs may pause briefly while the mother scans or tests a WiFi connection.
 
    This MAC is only an example. Use the one from **your mother board**.
 2. **Add it to the child.** In `child/child.ino`, replace the whole `MOTHER_MAC` line.
-3. **Upload the mother.** Open `mother/mother.ino`, set a different `SETUP_PASSWORD` for each mother, and upload it. This replaces the MAC printer. You can test the child before setting up WiFi (section 5).
+3. **Upload the mother.** Copy `mother/secrets.example.h` to `mother/secrets.h` and fill in your HiveMQ Cloud host, username and password. Never commit `secrets.h`. Open `mother/mother.ino`, set a different `SETUP_PASSWORD` for each mother, and upload it. This replaces the MAC printer. You can test the child before setting up WiFi (section 5).
 4. **Upload the child.** Connect the child, check its board and port, then upload `child/child.ino`. Check the port each time so you don't upload to the wrong board.
 5. **Check both logs.** The numbers will differ. The weight won't be accurate until you calibrate it.
 
@@ -372,6 +374,9 @@ Record the old channel, new channel, reconnection time, and the `seq` values bef
 | The reset button does nothing | Check that it connects GPIO27 to GND. Let go of it once after the mother starts, then hold it for 5 seconds. |
 | The WiFi resets by itself | Check for a stuck button or a short between GPIO27 and GND. |
 | `WiFiManager.h: No such file or directory` | Install **WiFiManager** by **tzapu** from Library Manager. |
+| `secrets.h: No such file or directory` | Copy `mother/secrets.example.h` to `mother/secrets.h` and fill it in (section 4, step 3). |
+| `Sketch too big` when uploading the mother | Set **Tools > Partition Scheme** to **Huge APP (3MB No OTA/1MB SPIFFS)**. The mother uses about 95% of the default partition, so a small addition can push it over. |
+| `[MQTT] Could not connect` in the mother's log | Check `MQTT_HOST`, `MQTT_USERNAME` and `MQTT_PASSWORD` in `secrets.h`, and that the internet works. She connects only after `[TIME] Waiting for NTP...` is done, then retries every 10 seconds. Alarms and the LCD keep working, with short pauses during each try. |
 | Arduino IDE says `out of memory` | Close other apps and compile again. Your computer ran out of memory, not the ESP32. |
 | The mother can't join WiFi | Check the name and password. These boards only use **2.4 GHz**, so 5 GHz networks won't appear on the page. Turn on the router's 2.4 GHz band, or give it a separate name. If the router uses only WPA3, try WPA2 or WPA2/WPA3 mode. WiFi with a login page won't work. |
 | Channel 12 or 13 doesn't work | Your router or country may not allow it. Use a channel from 1-11. Both sketches turn on channels 1-13, so **check your local rules before using 12 or 13**. If they aren't allowed, change the upper limit from 13 to 11: `LAST_CHANNEL` in `child.ino` and `country.nchan` in `mother.ino`. |
