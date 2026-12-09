@@ -306,6 +306,8 @@ Tare the child with the **empty cylinder** on the platform (section 6), so the w
 
 Each level ends 25 g (5%) above where it starts, so a reading that wobbles around a limit doesn't switch the alarm on and off. The level isn't updated while the cylinder is tilted or the scale shows an error, because the weight is wrong then. Below -20 g (`NO_CYLINDER_G`), the cylinder has been lifted off: the LCD shows **No cylinder**, and it doesn't count as empty.
 
+Every MQTT reading carries the current level as `weight.level`: `normal`, `low` or `critical`.
+
 ### How the mother warns
 
 Only the most serious alarm sounds. When it ends, the next one takes over.

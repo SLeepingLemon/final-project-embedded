@@ -49,6 +49,7 @@ enum AlertState : uint8_t {
 struct MockReading {
   uint32_t seq;
   float weightKg;
+  const char *level;
   uint8_t gas;   // AlertState
   uint8_t tilt;  // AlertState
   float tiltDeg;
@@ -228,12 +229,13 @@ void updateWifi() {
 
 // The design's mock loop: steps 0-2 normal, 3-4 low, 5-6 gas alarm, 7-8 tilted
 MockReading nextMockReading() {
-  MockReading reading = {++lastSeq, NORMAL_KG, ALERT_CLEAR, ALERT_CLEAR, FLAT_DEG};
+  MockReading reading = {++lastSeq, NORMAL_KG, "normal", ALERT_CLEAR, ALERT_CLEAR, FLAT_DEG};
   uint32_t step = (reading.seq - 1) % MOCK_STEPS;
   if (step <= 2) {
     reading.weightKg += random(-5, 6) / 1000.0f;
   } else if (step <= 4) {
     reading.weightKg = LOW_KG;
+    reading.level = "low";
   } else if (step <= 6) {
     reading.gas = ALERT_ALARM;
   } else {
@@ -313,6 +315,7 @@ void buildPayload(const MockReading &reading, JsonDocument &payload) {
   if (!isnan(reading.weightKg)) {
     payload["weight"]["totalKg"] = roundTo(max(0.0f, reading.weightKg), 3);
   }
+  payload["weight"]["level"] = reading.level;
   payload["gas"]["status"] = gasStatus(reading.gas);
   if (hasTiltAngle(reading.tilt)) {
     payload["tilt"]["angleDeg"] = roundTo(reading.tiltDeg, 1);

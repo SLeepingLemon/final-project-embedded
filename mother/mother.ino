@@ -466,6 +466,14 @@ const char *gasStatus(uint8_t state) {
   }
 }
 
+const char *levelName(uint8_t level) {
+  switch (level) {
+    case LPG_LOW: return "low";
+    case LPG_CRITICAL: return "critical";
+    default: return "normal";
+  }
+}
+
 bool hasTiltAngle(uint8_t state) {
   return state == ALERT_CLEAR || state == ALERT_ALARM;
 }
@@ -496,6 +504,7 @@ void buildPayload(const LpgPacket &packet, JsonDocument &payload) {
   if (!isnan(packet.weight_kg) && hasCylinder) {  // A lifted cylinder isn't an empty one
     payload["weight"]["totalKg"] = roundTo(max(0.0f, packet.weight_kg), 3);
   }
+  payload["weight"]["level"] = levelName(lpgLevel);
   payload["gas"]["status"] = gasStatus(packet.gas);
   if (hasTiltAngle(packet.tilt)) {
     payload["tilt"]["angleDeg"] = roundTo(packet.tilt_deg, 1);
