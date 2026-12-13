@@ -248,7 +248,7 @@ Users don't need to change any code or open the case. **The child never needs th
 
 Readings may pause during setup while the mother scans, connects or changes channel. The child then finds her again by itself.
 
-**The setup page's look** (red and white, the gas tank logo, the title **LPG Monitoring System** and the steps on the first page) is in `mother/setup_page.h`. WiFiManager builds the pages, and that file only restyles them. The phone has no internet while it's on the hotspot, so keep everything inside that file: online fonts, images and CSS frameworks won't load. Keep it small, because the mother is near her memory limit.
+**The setup page's look** (red and white, the gas tank logo, the title **LPG Monitoring System** and the steps on the first page) is in `SETUP_PAGE_STYLE` and `SETUP_PAGE_INTRO` in `mother.ino`. WiFiManager builds the pages, and these only restyle them. The phone has no internet while it's on the hotspot, so keep everything inside them: online fonts, images and CSS frameworks won't load. Keep them small, because the mother is near her memory limit.
 
 **Security:** the setup page uses HTTP, so the hotspot's WPA2 password protects the home WiFi password while it's being sent. Extra WiFiManager pages, such as firmware upload, are blocked. The home WiFi details are stored on the mother **without flash encryption**, so someone who has the board could read them. Reset the WiFi before giving the device away. A reset isn't a guaranteed secure erase, so use **Erase All Flash Before Sketch Upload** if you need to clear the whole chip.
 
