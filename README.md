@@ -1,6 +1,6 @@
 # LPG Monitor: Child and Mother over ESP-NOW
 
-The **child** (ESP32-S) reads the load cell, an MQ-135 gas module and an ADXL345 tilt sensor, and sends them to the **mother** (ESP32-WROOM-32) over ESP-NOW. The mother shows the days of gas left on an LCD and sends the readings to the web app over MQTT. The weight itself appears only in the web app. Only the mother will ever join home WiFi.
+The **child** (ESP32-S) reads the load cell, an MQ-135 gas module and an ADXL345 tilt sensor, and sends them to the **mother** (ESP32-WROOM-32) over ESP-NOW. The mother shows the days of gas left and the net weight on an LCD, and sends the readings to the web app over MQTT. Only the mother will ever join home WiFi.
 
 > **Safety: do not put an LPG cylinder on the 10 kg load cell.**
 > The load cell carries the gas, the steel cylinder and the platform. Our data contract's sample reading is already 20.2 kg. Too much weight can permanently damage the load cell or make the platform collapse.
@@ -207,20 +207,21 @@ The LEDs may pause briefly while the mother scans or tests a WiFi connection.
    [RECV] ch=1 seq=2 weight=1.250 kg gas=warming up tilt=upright not saved child_uptime=7200 ms
    ```
 
-The LCD shows the days of gas left on line 1. Line 2 switches every 2 seconds between the child link and the mother's cloud connection:
+The LCD shows the days of gas left on line 1. Line 2 switches every 2 seconds between the net weight, the child link and the mother's cloud connection:
 
 ```text
-+----------------+        +----------------+
-|  20 days left  |        |  20 days left  |
-|Child: Connected|  then  |WiFi: Online    |
-+----------------+        +----------------+
++----------------+        +----------------+        +----------------+
+|  15 days left  |        |  15 days left  |        |  15 days left  |
+|NET WEIGHT: 250g|  then  |Child: Connected|  then  |WiFi: Online    |
++----------------+        +----------------+        +----------------+
 ```
 
-- **Days left** = gas left ÷ `DAILY_USAGE_G` (16 g a day), the same formula as the dashboard. It's an estimate, not measured usage. The weight itself is shown only in the web app.
-- **`Child:Disconnect`** appears after 15 seconds without readings. Line 1 then keeps the days from the last weight the child sent.
+- **Net weight** is the gas alone, in whole grams. The child is tared with the empty cylinder on, so the cylinder's own 38 g isn't counted (section 6).
+- **Days left** = net weight ÷ `FULL_LPG_G` (500 g) × `FULL_DAYS` (30), rounded down. A full 500 g lasts 30 days, so each day is about 16.7 g: 250 g shows 15 days. It never shows more than 30. It's an estimate, not measured usage.
+- **`Child:Disconnect`** appears after 15 seconds without readings. The days and net weight then stay at the last weight the child sent.
 - **`WiFi: Online`** means the readings can reach the web app: she's on the home WiFi **and** connected to HiveMQ Cloud. Otherwise it shows `WiFi: Offline`.
-- **During a gas or tilt alarm,** every other turn of line 2 shows the alarm: `GAS LEAK!`, child, `GAS LEAK!`, WiFi.
-- **Line 1 shows a message instead** if the child can't read the HX711 (**Scale error**), the cylinder is lifted off (**No cylinder**), or nothing has arrived since startup (**No reading yet**).
+- **During a gas or tilt alarm,** every other turn of line 2 shows the alarm: `GAS LEAK!`, weight, `GAS LEAK!`, child, `GAS LEAK!`, WiFi.
+- **Line 1 shows a message instead** if the child can't read the HX711 (**Scale error**), the cylinder is lifted off (**No cylinder**), or nothing has arrived since startup (**No reading yet**). The net weight then shows `NET WEIGHT:  --`.
 
 Sensor notes such as `gas=warming up` or `tilt=upright not saved` appear only in Serial Monitor.
 
@@ -299,15 +300,15 @@ The level is set only by the screw. The code just reads whether DO says "gas". I
 
 ### LPG level (mother)
 
-Tare the child with the **empty cylinder** on the platform (section 6), so the weight it sends is the gas left. Set these in the mother's CONFIG:
+Tare the child with the **empty cylinder** (38 g) on the platform (section 6), so the weight it sends is the gas left: the net weight. Set these in the mother's CONFIG:
 
 | Level | Starts at | Ends at |
 |---|---|---|
-| Full | 500 g | - |
-| Low (`LOW_LPG_G`), 10% | 50 g or less | 75 g or more |
-| Critical (`CRITICAL_LPG_G`), 5% | 25 g or less | 50 g or more (then it's low) |
+| Full (`FULL_LPG_G`) | 500 g (30 days) | - |
+| Low (`LOW_LPG_G`) | 10 g or less | 35 g or more |
+| Critical (`CRITICAL_LPG_G`) | 5 g or less | 30 g or more (then it's low) |
 
-Each level ends 25 g (5%) above where it starts, so a reading that wobbles around a limit doesn't switch it on and off. The level isn't updated while the cylinder is tilted or the scale shows an error, because the weight is wrong then. Below -20 g (`NO_CYLINDER_G`), the cylinder has been lifted off: the LCD shows **No cylinder**, and it doesn't count as empty.
+Each level ends 25 g above where it starts, so a reading that wobbles around a limit doesn't switch it on and off. The level isn't updated while the cylinder is tilted or the scale shows an error, because the weight is wrong then. Below -20 g (`NO_CYLINDER_G`), the cylinder has been lifted off: the LCD shows **No cylinder**, and it doesn't count as empty.
 
 Every MQTT reading carries the current level as `weight.level`: `normal`, `low` or `critical`. The web app shows it. **The mother doesn't beep or flash for a low or critical level**: her LCD shows the days left instead, and the level appears in her Serial Monitor as `[LPG] LOW` or `[LPG] CRITICAL`.
 
@@ -347,12 +348,13 @@ For tests 2-5, use a 2.4 GHz router whose channel you can change. Set it to a **
 | 14 | **Tilt alarm:** after saving upright, tilt past 15° for 3 seconds, then stand it up. Also give it a quick knock. | The child shows `[TILT] ALARM`, then `[TILT] OK`. The mother shows `[ALARM] TILTED!`, then `[ALARM] All clear`. The knock doesn't start the alarm. |
 | 15 | **Tilt sensor missing:** turn off the child, disconnect the ADXL345's SDA wire, and turn it on | The child shows `ADXL345 not responding` and `tilt=no sensor`, but still sends the weight and gas |
 | 16 | **Startup:** restart the mother | One short beep. The LCD shows `LPG Monitor`, then the days left once readings arrive. |
-| 17 | **LPG levels:** with the empty cylinder tared, put a total of 100 g on it, then change it to 40 g, then 20 g. Then go back up to 60 g, then 80 g. | No beeps and the alarm LED stays off throughout. The LCD shows `6 days left`, `2 days left`, `1 day left`, `3 days left`, then `5 days left`. The mother's log shows `[LPG] LOW` at 40 g, `[LPG] CRITICAL` at 20 g, `[LPG] LOW` at 60 g and `[LPG] Level OK` at 80 g. The web app shows the same levels. |
+| 17 | **LPG levels:** with the empty cylinder tared, put a total of 100 g on it, then change it to 8 g, then 4 g. Then go back up to 20 g, 32 g, then 50 g. | No beeps and the alarm LED stays off throughout. Line 1 shows `6 days left`, `0 days left`, `0 days left`, `1 day left`, `1 day left`, then `3 days left`, and line 2's weight matches each step, e.g. `NET WEIGHT: 100g`. The mother's log shows `[LPG] LOW` at 8 g, `[LPG] CRITICAL` at 4 g, `[LPG] LOW` at 32 g and `[LPG] Level OK` at 50 g. At 20 g it stays critical. The web app shows the same levels. |
 | 18 | **Priority:** during a tilt alarm, set off the gas alarm | Gas takes over. When it ends, the tilt alarm returns. |
 | 19 | **Silence:** during an alarm, tap the reset button | The buzzer stops for 5 minutes, but the LED and LCD keep showing the alarm. A new, different alarm sounds straight away. |
-| 20 | **Lifted cylinder:** lift the cylinder off the platform | The LCD shows `No cylinder`, and the level stays normal. Lifting it may also set off the tilt alarm. |
+| 20 | **Lifted cylinder:** lift the cylinder off the platform | The LCD shows `No cylinder` and `NET WEIGHT:  --`, and the level stays normal. Lifting it may also set off the tilt alarm. |
 | 21 | **Lost signal during an alarm:** during a gas or tilt alarm, unplug the child | After 15 seconds the LCD shows `Child:Disconnect`, and the alarm keeps sounding |
 | 22 | **Cloud status on the LCD:** with WiFi set up and `secrets.h` filled in, watch line 2. Then turn off the router, and turn it back on. | `WiFi: Online` once the log shows `[MQTT] Connected`. `WiFi: Offline` soon after the router goes off, then `WiFi: Online` again after she reconnects. |
+| 23 | **Full cylinder:** with the empty cylinder tared, put on a full one (500 g of gas) | `30 days left` and `NET WEIGHT: 500g`. A reading a few grams over 500 g still shows 30 days. |
 
 **How long it takes:** once the mother is on a stable channel, the child usually needs 3 failed sends (about 9 seconds) plus the search. If the mother's first WiFi attempt fails, she tries again about a minute after that attempt began. Allow **2-3 minutes after the router is back on** before marking a test as failed. `Child:Disconnect` may appear while they reconnect.
 

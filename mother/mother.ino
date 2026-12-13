@@ -1,7 +1,7 @@
 // MOTHER (ESP32-WROOM-32): receives the weight, gas and tilt readings over
-// ESP-NOW. Her 16x2 I2C LCD shows the days of gas left, the child link and the
-// cloud connection. A gas leak or a tilt sounds the buzzer and flashes the
-// alarm LED. Everything also appears in Serial Monitor.
+// ESP-NOW. Her 16x2 I2C LCD shows the days of gas left, the net weight, the
+// child link and the cloud connection. A gas leak or a tilt sounds the buzzer
+// and flashes the alarm LED. Everything also appears in Serial Monitor.
 // Only the mother will ever join home WiFi. Mother publishes the readings to
 // HiveMQ Cloud over MQTT.
 //
@@ -37,17 +37,18 @@ const int ALARM_LED_PIN = 25;     // Flashes with the buzzer during an alarm, of
 const int BUZZER_PIN = 19;        // Active buzzer (beeps by itself when powered)
 const bool BUZZER_ACTIVE_HIGH = true;  // Set to false if it sounds when the pin is LOW
 
-// LPG levels, in grams of gas left (a full cylinder holds 500 g). Tare the
-// child with the EMPTY cylinder on the platform, so it sends the gas alone.
+// LPG levels, in grams of gas left. Tare the child with the EMPTY cylinder
+// (38 g) on the platform, so it sends the gas alone: the net weight.
 // They go to the web app as weight.level. The mother doesn't beep for them.
-const float LOW_LPG_G = 50;       // 10%: low at or below this
-const float CRITICAL_LPG_G = 25;  // 5%: critical at or below this
+const float LOW_LPG_G = 10;       // Low at or below this
+const float CRITICAL_LPG_G = 5;   // Critical at or below this
 const float NO_CYLINDER_G = -20;  // Below this, the cylinder has been lifted off
 
-// Average gas used per day, for the LCD's "days left" (gas left / this).
-// 16 g a day matches the dashboard's default rate, scaled to a 500 g cylinder.
-// Must be above 0.
-const float DAILY_USAGE_G = 16;
+// For the LCD's "days left": the gas in a full cylinder lasts FULL_DAYS, so
+// days left = net weight / FULL_LPG_G x FULL_DAYS (500 g = 30 days, 250 g = 15).
+// It never shows more than FULL_DAYS. Both must be above 0.
+const float FULL_LPG_G = 500;  // Net weight of a full cylinder
+const int FULL_DAYS = 30;
 
 const uint32_t SILENCE_MS = 5 * 60 * 1000UL;  // A tap on the button silences this long
 
@@ -82,10 +83,10 @@ const time_t JAN_1_2024 = 1704067200;  // Any earlier clock means NTP hasn't syn
 const char CONNECTION_TOPIC[] = "connection";
 const char TELEMETRY_TOPIC[] = "telemetry";
 
-// A low or critical level ends only once the gas is 5% (25 g) above its limit,
+// A low or critical level ends only once the gas is 25 g above its limit,
 // so a reading that wobbles around the limit doesn't switch it on and off.
-const float LOW_CLEAR_G = LOW_LPG_G + 25;            // 75 g
-const float CRITICAL_CLEAR_G = CRITICAL_LPG_G + 25;  // 50 g
+const float LOW_CLEAR_G = LOW_LPG_G + 25;            // 35 g
+const float CRITICAL_CLEAR_G = CRITICAL_LPG_G + 25;  // 30 g
 
 // Stops the build if the hotspot password's length isn't valid for WPA2
 static_assert(sizeof(SETUP_PASSWORD) >= 9 && sizeof(SETUP_PASSWORD) <= 64,
@@ -813,10 +814,16 @@ bool isOnline() {
 }
 
 // Line 1: the days of gas left, centred. Line 2 switches every LCD_SWAP_MS
-// between the child link and the cloud connection. During an alarm, every
-// other turn shows the alarm: alarm, child, alarm, WiFi.
+// between the net weight, the child link and the cloud connection. During an
+// alarm, every other turn shows the alarm: alarm, weight, alarm, child,
+// alarm, WiFi.
 void refreshDisplay() {
   if (!hasReading && !isStale) return;  // Keep the startup or setup message
+
+  // Whole grams, as shown. While the child is disconnected, the weight and
+  // days use the last weight it sent.
+  bool hasWeight = hasReading && !isnan(latest.weight_kg) && hasCylinder;
+  long grams = hasWeight ? min(9999L, lroundf(max(0.0f, latest.weight_kg * 1000))) : 0;
 
   char text[17];
   if (!hasReading) {
@@ -826,20 +833,27 @@ void refreshDisplay() {
   } else if (!hasCylinder) {
     snprintf(text, sizeof(text), "No cylinder");
   } else {
-    // At DAILY_USAGE_G a day, like the dashboard. While the child is
-    // disconnected, this uses the last weight it sent.
-    float grams = max(0.0f, latest.weight_kg * 1000);
-    int days = min(999, (int)floorf(grams / DAILY_USAGE_G));
+    int days = min(FULL_DAYS, (int)floorf(grams * FULL_DAYS / FULL_LPG_G));
     snprintf(text, sizeof(text), days == 1 ? "%d day left" : "%d days left", days);
   }
   char line1[17];
   snprintf(line1, sizeof(line1), "%*s%s", (16 - (int)strlen(text)) / 2, "", text);
 
+  char weight[17];  // Exactly 16 characters, e.g. "NET WEIGHT: 500g"
+  if (hasWeight) {
+    snprintf(weight, sizeof(weight), "NET WEIGHT:%4ldg", grams);
+  } else {
+    snprintf(weight, sizeof(weight), "NET WEIGHT:  --");
+  }
+
   uint32_t turn = millis() / LCD_SWAP_MS;
+  uint32_t item = (activeAlarm != ALARM_NONE ? turn / 2 : turn) % 3;
   const char *line2;
   if (activeAlarm != ALARM_NONE && turn % 2 == 0) {
     line2 = alarmText(activeAlarm);
-  } else if ((activeAlarm != ALARM_NONE ? turn / 2 : turn) % 2 == 0) {
+  } else if (item == 0) {
+    line2 = weight;
+  } else if (item == 1) {
     line2 = isStale ? "Child:Disconnect" : "Child: Connected";
   } else {
     line2 = isOnline() ? "WiFi: Online" : "WiFi: Offline";
