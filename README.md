@@ -1,6 +1,6 @@
 # LPG Monitor: Child and Mother over ESP-NOW
 
-The **child** (ESP32-S) reads the load cell, an MQ-135 gas module and an ADXL345 tilt sensor, and sends them to the **mother** (ESP32-WROOM-32) over ESP-NOW. The mother shows the weight on an LCD. Only the mother will ever join home WiFi.
+The **child** (ESP32-S) reads the load cell, an MQ-135 gas module and an ADXL345 tilt sensor, and sends them to the **mother** (ESP32-WROOM-32) over ESP-NOW. The mother shows the days of gas left on an LCD and sends the readings to the web app over MQTT. The weight itself appears only in the web app. Only the mother will ever join home WiFi.
 
 > **Safety: do not put an LPG cylinder on the 10 kg load cell.**
 > The load cell carries the gas, the steel cylinder and the platform. Our data contract's sample reading is already 20.2 kg. Too much weight can permanently damage the load cell or make the platform collapse.
@@ -207,19 +207,20 @@ The LEDs may pause briefly while the mother scans or tests a WiFi connection.
    [RECV] ch=1 seq=2 weight=1.250 kg gas=warming up tilt=upright not saved child_uptime=7200 ms
    ```
 
-The LCD shows:
+The LCD shows the days of gas left on line 1. Line 2 switches every 2 seconds between the child link and the mother's cloud connection:
 
 ```text
-+----------------+
-|320 g    20 days|   gas left, and the estimated days until empty
-|Child: ONLINE   |   OFFLINE after 15 seconds without readings
-+----------------+
++----------------+        +----------------+
+|  20 days left  |        |  20 days left  |
+|Child: Connected|  then  |WiFi: Online    |
++----------------+        +----------------+
 ```
 
-- **Days left** = gas left ÷ `DAILY_USAGE_G` (16 g a day), the same formula as the dashboard. It's an estimate, not measured usage.
-- **While the child is offline,** line 1 keeps the last weight it sent.
-- **During an alarm,** line 2 switches between the alarm, such as `GAS LEAK!`, and the child's connection every 2 seconds.
-- **Line 1 shows a message instead** if the child can't read the HX711 (**Scale error**) or the cylinder is lifted off (**No cylinder**).
+- **Days left** = gas left ÷ `DAILY_USAGE_G` (16 g a day), the same formula as the dashboard. It's an estimate, not measured usage. The weight itself is shown only in the web app.
+- **`Child:Disconnect`** appears after 15 seconds without readings. Line 1 then keeps the days from the last weight the child sent.
+- **`WiFi: Online`** means the readings can reach the web app: she's on the home WiFi **and** connected to HiveMQ Cloud. Otherwise it shows `WiFi: Offline`.
+- **During a gas or tilt alarm,** every other turn of line 2 shows the alarm: `GAS LEAK!`, child, `GAS LEAK!`, WiFi.
+- **Line 1 shows a message instead** if the child can't read the HX711 (**Scale error**), the cylinder is lifted off (**No cylinder**), or nothing has arrived since startup (**No reading yet**).
 
 Sensor notes such as `gas=warming up` or `tilt=upright not saved` appear only in Serial Monitor.
 
@@ -247,6 +248,8 @@ Users don't need to change any code or open the case. **The child never needs th
 
 Readings may pause during setup while the mother scans, connects or changes channel. The child then finds her again by itself.
 
+**The setup page's look** (red and white, the gas tank logo, the title **LPG Monitoring System** and the steps on the first page) is in `mother/setup_page.h`. WiFiManager builds the pages, and that file only restyles them. The phone has no internet while it's on the hotspot, so keep everything inside that file: online fonts, images and CSS frameworks won't load. Keep it small, because the mother is near her memory limit.
+
 **Security:** the setup page uses HTTP, so the hotspot's WPA2 password protects the home WiFi password while it's being sent. Extra WiFiManager pages, such as firmware upload, are blocked. The home WiFi details are stored on the mother **without flash encryption**, so someone who has the board could read them. Reset the WiFi before giving the device away. A reset isn't a guaranteed secure erase, so use **Erase All Flash Before Sketch Upload** if you need to clear the whole chip.
 
 ## 6. Calibrate the load cell
@@ -273,7 +276,7 @@ The tare is saved in flash, so restarting the child with something on the scale 
 
 ## 7. Alarms
 
-The child checks for gas and tilt. The mother checks the LPG level and does all the warning: buzzer, alarm LED and LCD.
+The child checks for gas and tilt. The mother sounds the buzzer, flashes the alarm LED and shows the alarm on the LCD. She also works out the LPG level for the web app, but she doesn't beep for it.
 
 The gas and tilt alarms start or end only after their condition lasts **2 seconds** (`ALARM_CONFIRM_MS`), so a bump or a short blip doesn't count. When either alarm starts or ends, the child sends straight away instead of waiting for the next reading.
 
@@ -290,7 +293,7 @@ The upright position is saved in flash like the tare. Send `u` again if you move
 
 1. Turn on the child. For the first 60 seconds it shows `gas=warming up` and ignores the module while its heater warms up (`GAS_WARMUP_MS`). **A brand-new MQ-135 needs to run for 24-48 hours** before its readings settle, so do that before you set the level.
 2. In clean air, turn the blue screw on the module until its **DO LED** just turns off. Turning it the other way makes the sensor more sensitive.
-3. To test, turn the screw until the DO LED turns on. After 2 seconds, the child shows `[GAS] ALARM` and the mother shows `[ALERT] GAS sensed at the child`. Then turn it back.
+3. To test, turn the screw until the DO LED turns on. After 2 seconds, the child shows `[GAS] ALARM` and the mother shows `[ALARM] GAS LEAK!`. Then turn it back.
 
 The level is set only by the screw. The code just reads whether DO says "gas". If the child shows `gas=ALARM` while the DO LED is off, your module works the other way round: set `GAS_ACTIVE_LOW` to `false` in CONFIG.
 
@@ -304,23 +307,21 @@ Tare the child with the **empty cylinder** on the platform (section 6), so the w
 | Low (`LOW_LPG_G`), 10% | 50 g or less | 75 g or more |
 | Critical (`CRITICAL_LPG_G`), 5% | 25 g or less | 50 g or more (then it's low) |
 
-Each level ends 25 g (5%) above where it starts, so a reading that wobbles around a limit doesn't switch the alarm on and off. The level isn't updated while the cylinder is tilted or the scale shows an error, because the weight is wrong then. Below -20 g (`NO_CYLINDER_G`), the cylinder has been lifted off: the LCD shows **No cylinder**, and it doesn't count as empty.
+Each level ends 25 g (5%) above where it starts, so a reading that wobbles around a limit doesn't switch it on and off. The level isn't updated while the cylinder is tilted or the scale shows an error, because the weight is wrong then. Below -20 g (`NO_CYLINDER_G`), the cylinder has been lifted off: the LCD shows **No cylinder**, and it doesn't count as empty.
 
-Every MQTT reading carries the current level as `weight.level`: `normal`, `low` or `critical`.
+Every MQTT reading carries the current level as `weight.level`: `normal`, `low` or `critical`. The web app shows it. **The mother doesn't beep or flash for a low or critical level**: her LCD shows the days left instead, and the level appears in her Serial Monitor as `[LPG] LOW` or `[LPG] CRITICAL`.
 
 ### How the mother warns
 
-Only the most serious alarm sounds. When it ends, the next one takes over.
+Only the most serious alarm sounds. When it ends, the other one takes over.
 
 | Alarm | Buzzer and alarm LED (GPIO25) | LCD line 2 |
 |---|---|---|
 | 1. Gas | Fast beeping, nonstop | `GAS LEAK!` |
 | 2. Tilt | Beep-beep, every second | `TILTED!` |
-| 3. Critical LPG | 2 short beeps and 1 long beep, every 10 seconds | `CRITICAL LPG` |
-| 4. Low LPG | 2 long beeps, every 10 seconds | `LOW LPG` |
 
 - **Tap the reset button** (less than 1 second) to silence the buzzer for 5 minutes. The LED and LCD keep showing the alarm. If a different alarm starts, it sounds straight away. If the same alarm is still there after 5 minutes, it beeps again. Holding the button for 1-5 seconds and then letting go does nothing.
-- **If the child stops sending,** the LCD shows **Child: OFFLINE**, and the last alarms keep going, so a gas leak isn't hidden by a lost signal. There's no extra beep for a lost signal.
+- **If the child stops sending,** the LCD shows **Child:Disconnect**, and the last alarms keep going, so a gas leak isn't hidden by a lost signal. There's no extra beep for a lost signal.
 
 To change a pattern, edit `PATTERNS` in `mother.ino`.
 
@@ -335,24 +336,25 @@ For tests 2-5, use a 2.4 GHz router whose channel you can change. Set it to a **
 | 3 | **Router changes channel:** set the router to channel 1 and wait for the link to recover. Then change it to 11 without touching either board. | The mother reconnects on channel 11, and the child finds her by itself. |
 | 4 | **Restart the child** by unplugging it and plugging it back in | It tries the saved channel first. The mother shows `The child restarted`, and the saved tare is still used. |
 | 5 | **Restart the mother** by unplugging her and plugging her back in | She rejoins WiFi. If 3 sends in a row fail while she's off, the child searches until it finds her again. |
-| 6 | **Child stops sending:** unplug the child for at least 20 seconds, then plug it back in | The mother's log shows `no readings for 15 seconds`, then readings return. If there's an LCD, it shows `Child: OFFLINE` until they do. |
+| 6 | **Child stops sending:** unplug the child for at least 20 seconds, then plug it back in | The mother's log shows `no readings for 15 seconds`, then readings return. If there's an LCD, it shows `Child:Disconnect` until they do. |
 | 7 | **Wrong password:** reset the WiFi, then enter the wrong password on the setup page. Restart the mother. | She shows `Could not connect`, and the hotspot stays open. After the restart, she shows `saved WiFi: none` and opens the hotspot again. |
 | 8 | **Router off:** with the WiFi saved, turn off the router for 3 minutes, then turn it back on | The hotspot stays closed. The mother keeps getting readings, with possible short gaps, then reconnects. |
 | 9 | **Reset button:** with no alarm, tap it, then hold it for 5 seconds | Tapping it shows `No alarm to silence` and doesn't reset anything. Holding it erases the saved WiFi and opens the hotspot. |
 | 10 | **Blocked pages:** while on the hotspot, open `http://192.168.4.1/update` and `http://192.168.4.1/erase` | Both show `Not found` |
 | 11 | **Both boards updated:** upload the latest child and mother | The mother's `[RECV]` lines show `gas=` and `tilt=`, and she never shows `Ignored a ... packet` |
 | 12 | **Gas warm-up:** restart the child | It shows `gas=warming up` for 60 seconds, then `[GAS] Warmed up. No gas sensed.` |
-| 13 | **Gas alarm:** after warm-up, make the DO LED turn on for 3 seconds (section 7), then turn it off. Repeat for just 1 second. | The child shows `[GAS] ALARM` and then `Gas cleared`. The mother shows `[ALERT] GAS sensed at the child`. The 1-second blip doesn't start the alarm. |
-| 14 | **Tilt alarm:** after saving upright, tilt past 15° for 3 seconds, then stand it up. Also give it a quick knock. | The child shows `[TILT] ALARM`, then `[TILT] OK`. The mother shows `Cylinder TILTED`, then `upright again`. The knock doesn't start the alarm. |
+| 13 | **Gas alarm:** after warm-up, make the DO LED turn on for 3 seconds (section 7), then turn it off. Repeat for just 1 second. | The child shows `[GAS] ALARM` and then `Gas cleared`. The mother shows `[ALARM] GAS LEAK!`, then `[ALARM] All clear`. The 1-second blip doesn't start the alarm. |
+| 14 | **Tilt alarm:** after saving upright, tilt past 15° for 3 seconds, then stand it up. Also give it a quick knock. | The child shows `[TILT] ALARM`, then `[TILT] OK`. The mother shows `[ALARM] TILTED!`, then `[ALARM] All clear`. The knock doesn't start the alarm. |
 | 15 | **Tilt sensor missing:** turn off the child, disconnect the ADXL345's SDA wire, and turn it on | The child shows `ADXL345 not responding` and `tilt=no sensor`, but still sends the weight and gas |
-| 16 | **Startup:** restart the mother | One short beep. The LCD shows `LPG Monitor`, then the gas left once readings arrive. |
-| 17 | **LPG levels:** with the empty cylinder tared, put a total of 100 g on it, then change it to 40 g, then 20 g. Then go back up to 60 g, then 80 g. | 100 g: OK, and the LCD shows `100 g` and `6 days`. 40 g: `LOW LPG`, 2 long beeps every 10 s. 20 g: `CRITICAL LPG`, 2 short and 1 long beep every 10 s. 60 g: back to `LOW LPG`. 80 g: `All clear`. |
-| 18 | **Priority:** during a low or critical alarm, tilt the cylinder past 15°, then set off the gas alarm | Tilt takes over, then gas takes over. As each one ends, the alarm below it returns. |
+| 16 | **Startup:** restart the mother | One short beep. The LCD shows `LPG Monitor`, then the days left once readings arrive. |
+| 17 | **LPG levels:** with the empty cylinder tared, put a total of 100 g on it, then change it to 40 g, then 20 g. Then go back up to 60 g, then 80 g. | No beeps and the alarm LED stays off throughout. The LCD shows `6 days left`, `2 days left`, `1 day left`, `3 days left`, then `5 days left`. The mother's log shows `[LPG] LOW` at 40 g, `[LPG] CRITICAL` at 20 g, `[LPG] LOW` at 60 g and `[LPG] Level OK` at 80 g. The web app shows the same levels. |
+| 18 | **Priority:** during a tilt alarm, set off the gas alarm | Gas takes over. When it ends, the tilt alarm returns. |
 | 19 | **Silence:** during an alarm, tap the reset button | The buzzer stops for 5 minutes, but the LED and LCD keep showing the alarm. A new, different alarm sounds straight away. |
-| 20 | **Lifted cylinder:** lift the cylinder off the platform | The LCD shows `No cylinder` and there's no LPG alarm. Lifting it may also set off the tilt alarm. |
-| 21 | **Lost signal during an alarm:** during a gas or tilt alarm, unplug the child | After 15 seconds the LCD shows `Child: OFFLINE`, and the alarm keeps sounding |
+| 20 | **Lifted cylinder:** lift the cylinder off the platform | The LCD shows `No cylinder`, and the level stays normal. Lifting it may also set off the tilt alarm. |
+| 21 | **Lost signal during an alarm:** during a gas or tilt alarm, unplug the child | After 15 seconds the LCD shows `Child:Disconnect`, and the alarm keeps sounding |
+| 22 | **Cloud status on the LCD:** with WiFi set up and `secrets.h` filled in, watch line 2. Then turn off the router, and turn it back on. | `WiFi: Online` once the log shows `[MQTT] Connected`. `WiFi: Offline` soon after the router goes off, then `WiFi: Online` again after she reconnects. |
 
-**How long it takes:** once the mother is on a stable channel, the child usually needs 3 failed sends (about 9 seconds) plus the search. If the mother's first WiFi attempt fails, she tries again about a minute after that attempt began. Allow **2-3 minutes after the router is back on** before marking a test as failed. `Child: OFFLINE` may appear while they reconnect.
+**How long it takes:** once the mother is on a stable channel, the child usually needs 3 failed sends (about 9 seconds) plus the search. If the mother's first WiFi attempt fails, she tries again about a minute after that attempt began. Allow **2-3 minutes after the router is back on** before marking a test as failed. `Child:Disconnect` may appear while they reconnect.
 
 **Why we test 1 to 11:** nearby channels overlap, so a small change such as 6 to 7 may not trigger a search.
 
@@ -378,6 +380,7 @@ Record the old channel, new channel, reconnection time, and the `seq` values bef
 | `WiFiManager.h: No such file or directory` | Install **WiFiManager** by **tzapu** from Library Manager. |
 | `secrets.h: No such file or directory` | Copy `mother/secrets.example.h` to `mother/secrets.h` and fill it in (section 4, step 3). |
 | `Sketch too big` when uploading the mother | Set **Tools > Partition Scheme** to **Huge APP (3MB No OTA/1MB SPIFFS)**. The mother uses about 95% of the default partition, so a small addition can push it over. |
+| The LCD shows `WiFi: Offline` while the WiFi LED is on | She's on the home WiFi but not connected to HiveMQ Cloud. See `[MQTT] Could not connect` below. |
 | `[MQTT] Could not connect` in the mother's log | Check `MQTT_HOST`, `MQTT_USERNAME` and `MQTT_PASSWORD` in `secrets.h`, and that the internet works. She connects only after `[TIME] Waiting for NTP...` is done, then retries every 10 seconds. Alarms and the LCD keep working, with short pauses during each try. |
 | Arduino IDE says `out of memory` | Close other apps and compile again. Your computer ran out of memory, not the ESP32. |
 | The mother can't join WiFi | Check the name and password. These boards only use **2.4 GHz**, so 5 GHz networks won't appear on the page. Turn on the router's 2.4 GHz band, or give it a separate name. If the router uses only WPA3, try WPA2 or WPA2/WPA3 mode. WiFi with a login page won't work. |
@@ -389,7 +392,7 @@ Record the old channel, new channel, reconnection time, and the `seq` values bef
 | The tilt alarm goes off while it's upright | Make sure the sensor is fixed firmly, then send `u` again with the cylinder upright and still. |
 | No beep at startup, or the buzzer is on when it shouldn't be | Check that the buzzer is on GPIO19 and GND, and that it's an **active** buzzer. If it sounds when it should be quiet, set `BUZZER_ACTIVE_HIGH` to `false`. |
 | The alarm LED on GPIO25 never lights | Check the resistor and that the LED's long leg goes to GPIO25. Turn the LED round if it's in backwards. |
-| `LOW LPG` or `CRITICAL LPG` with a full cylinder | The tare was probably done without the empty cylinder. Put the empty cylinder on and send `t` again (section 6), then check the calibration. |
+| `[LPG] LOW`, `[LPG] CRITICAL` or very few days left with a full cylinder | The tare was probably done without the empty cylinder. Put the empty cylinder on and send `t` again (section 6), then check the calibration. |
 | `No cylinder` while the cylinder is on the scale | The weight is below -20 g. Tare again with the empty cylinder on the platform. |
 | Gas alarm whenever the gas module is switched off | Expected. With no power, DO drops to 0V, which looks the same as gas. This is the safe choice: a dead sensor can't hide a leak. Keep the module powered whenever the child is on. |
 | `gas=ALARM` in clean air, or never | Adjust the module's screw (section 7). If the alarm is the opposite of the DO LED, change `GAS_ACTIVE_LOW`. Check that the module's GND is connected to the child's GND, and that DO really goes to GPIO34. |
