@@ -167,7 +167,7 @@ The button doesn't need a resistor. With a 4-leg button, use two **diagonally op
 
 The LEDs may pause briefly while the mother scans or tests a WiFi connection.
 
-**The reset button:** tap it to silence the buzzer for 5 minutes. Hold it for 5 seconds, then let go, to reset the WiFi. Hold it for 15 seconds to reset everything, including the hotspot name, password and device ID (section 5).
+**The reset button:** tap it to silence the buzzer for 5 minutes. Hold it for 5 seconds, then let go, to reset the WiFi. Hold it for 15 seconds to reset everything, including the hotspot name and password (section 5).
 
 ## 4. Upload and run
 
@@ -181,7 +181,7 @@ The LEDs may pause briefly while the mother scans or tests a WiFi connection.
 
    This MAC is only an example. Use the one from **your mother board**.
 2. **Add it to the child.** In `child/child.ino`, replace the whole `MOTHER_MAC` line.
-3. **Upload the mother.** Copy `mother/secrets.example.h` to `mother/secrets.h` and fill in your HiveMQ Cloud host, username and password. Never commit `secrets.h`. Open `mother/mother.ino` and upload it. Every mother starts with the same default hotspot name, password and device ID. The setup page requires a new device ID (section 5). This replaces the MAC printer. You can test the child before setting up WiFi (section 5).
+3. **Upload the mother.** Copy `mother/secrets.example.h` to `mother/secrets.h` and fill in your HiveMQ Cloud host, username and password. Never commit `secrets.h`. Open `mother/mother.ino` and upload it. Every mother starts with the same default hotspot name and password. Her device ID is `cu-001`, set in the code. This replaces the MAC printer. You can test the child before setting up WiFi (section 5).
 4. **Upload the child.** Connect the child, check its board and port, then upload `child/child.ino`. Check the port each time so you don't upload to the wrong board.
 5. **Check both logs.** The numbers will differ. The weight won't be accurate until you calibrate it.
 
@@ -239,28 +239,28 @@ Every mother starts with these defaults, set in CONFIG:
 |---|---|---|
 | Hotspot name | `LPG-Connectivity` | 1-16 letters, numbers, spaces, `-`, `_` or `.` (fits on the LCD) |
 | Hotspot password | `lpg-default-2026` | 8-63 characters. This is **not** the home WiFi password. |
-| Device ID | `device-setup-001` | 1-32 letters, numbers, `-` or `_`. The web app knows the mother by this. **Must be changed:** the setup page won't save with the default. |
+| Device ID | `cu-001` | Set in the code (`DEVICE_ID`), not on the setup page. The web app knows the mother by this. Lowercase only. |
 
-The defaults are in the shared code, so anyone can find them. Changing the hotspot name and password is recommended. **Give each mother a different device ID.** Two mothers with the same ID mix up their readings in the web app and keep disconnecting each other from HiveMQ Cloud. The page refuses the default ID, but it can't tell whether another mother already uses the ID you type, so keep a list of the IDs you've given out.
+The defaults are in the shared code, so anyone can find them. Changing the hotspot name and password is recommended. **One mother for now.** A second mother needs a different `DEVICE_ID` before its upload: two with the same ID mix up their readings and keep disconnecting each other from HiveMQ Cloud.
 
-> **Romeo's data contract** (`mqtt-firestore-contract.md` in LPG-MQTT-Consumer) still says the device ID is `lpg-` + the mother's MAC. Update it to match, and make sure HiveMQ Cloud lets the mothers' login publish under any device ID.
+> **Romeo's data contract** (`mqtt-firestore-contract.md` in LPG-MQTT-Consumer) still says the device ID is `lpg-` + the mother's MAC. Update it to `cu-001`, and make sure HiveMQ Cloud lets the mothers' login publish under any device ID.
 
 1. Turn on the mother. On first use, the LED blinks fast. The hotspot stays open until setup is finished.
 2. On a phone, join **LPG-Connectivity** with the password `lpg-default-2026`, or the name and password set on her setup page. If the phone says there's no internet, stay connected.
 3. The setup page should open by itself. If it doesn't, turn off mobile data and go to `http://192.168.4.1` (**not** https).
 4. Tap **Configure WiFi**. Choose the home's **2.4 GHz** WiFi and enter its password.
-5. Under **Device settings**, enter the mother's own device ID. While she still has the default ID, this section is open and a red note asks for it, and **Save won't work until you change it**. You can also change the hotspot name and password here. A grey note recommends it while they're still the defaults, but it's optional. The fields are filled in with the current values. Leave the hotspot password blank to keep it. On later visits, once the ID has been changed, the section is folded: tap **Device settings** to open it.
+5. The page shows the device ID, `cu-001`: use it to add the mother in the web app. Under **Device settings** you can change the hotspot name and password. A grey note recommends it while they're still the defaults, but it's optional. The fields are filled in with the current values. Leave the hotspot password blank to keep it. The section is folded: tap **Device settings** to open it.
 6. Tap **Save** and wait up to 30 seconds. The phone may leave the hotspot when the mother changes channel, so **check the LED instead of the page**:
    - **Always on:** the WiFi works and setup is done. The hotspot closes, and the mother reconnects by herself after a restart. If Serial Monitor shows `could not save`, she'll need to be set up again after a restart.
    - **Still blinking fast:** it didn't connect. Join the hotspot again and check the details. **Details that don't work aren't saved**, and neither are the Device settings sent with them.
 
-**After saving the Device settings:** a new hotspot name and password take effect the next time the hotspot opens. A new device ID takes effect straight away, so **link the mother again in the web app** under her new ID. Her Serial Monitor shows each change, but never the password.
+**After saving the Device settings:** a new hotspot name and password take effect the next time the hotspot opens. Her Serial Monitor shows each change, but never the password.
 
 **To change the WiFi:** with the mother already on, hold the reset button for 5 seconds. When the LCD shows `Release: WiFi`, let go. She erases her saved WiFi, restarts and opens the hotspot with her current name and password. The Device settings, and the child's saved channel, tare, calibration and upright position, aren't affected.
 
-**If the hotspot password is forgotten:** hold the reset button for 15 seconds, past the `Release: WiFi` prompt, until the LCD shows `Reset all`. She erases her saved WiFi, puts the hotspot name, password and device ID back to the defaults, and opens the `LPG-Connectivity` hotspot. The setup page then asks for a device ID again: enter the same one as before, so the web app keeps her readings together. Uploading the code again does **not** reset them, because saved settings survive an upload.
+**If the hotspot password is forgotten:** hold the reset button for 15 seconds, past the `Release: WiFi` prompt, until the LCD shows `Reset all`. She erases her saved WiFi, puts the hotspot name and password back to the defaults, and opens the `LPG-Connectivity` hotspot. Uploading the code again does **not** reset them, because saved settings survive an upload.
 
-**A mother updated from older code** keeps her saved WiFi, so the hotspot doesn't open, and her device ID becomes `device-setup-001`. Her Serial Monitor shows `WARNING: still using the default device ID`. Hold the reset button for 5 seconds, let go, and set her own ID on the setup page.
+**A mother updated from older code** keeps her saved WiFi, so the hotspot doesn't open. Her device ID becomes `cu-001`: add her in the web app under that ID.
 
 **If the router is off:** the mother keeps her saved WiFi and tries again about once a minute. **The hotspot stays closed.** If the WiFi name or password changes, use the reset button.
 
@@ -372,11 +372,11 @@ For tests 2-5, use a 2.4 GHz router whose channel you can change. Set it to a **
 | 21 | **Lost signal during an alarm:** during a gas or tilt alarm, unplug the child | After 15 seconds the LCD shows `Child:Disconnect`, and the alarm keeps sounding |
 | 22 | **Cloud status on the LCD:** with WiFi set up and `secrets.h` filled in, watch line 2. Then turn off the router, and turn it back on. | `WiFi: Online` once the log shows `[MQTT] Connected`. `WiFi: Offline` soon after the router goes off, then `WiFi: Online` again after she reconnects. |
 | 23 | **Full cylinder:** with the empty cylinder tared, put on a full one (500 g of gas) | `30 days left` and `NET WEIGHT: 500g`. A reading a few grams over 500 g still shows 30 days. |
-| 24 | **Default ID refused:** on a fresh setup page, choose the home WiFi but leave the device ID as `device-setup-001`, then tap Save | Device settings is already open with the red note. The phone refuses to save and points at the device ID. |
-| 25 | **Device settings:** set the name to `LPG-Test`, a new 8+ character password and the ID `device-test-002`. Save with the right home WiFi. Then hold the reset button for 5 seconds and let go. | The log shows the new hotspot name, `Hotspot password changed` and the new device ID, and `[INFO] Device ID: device-test-002` after a restart. The hotspot then opens as `LPG-Test` with the new password. Device settings is folded, with no red or grey note. |
-| 26 | **Device settings with the wrong WiFi:** change the device ID, then save with a wrong home WiFi password | `Could not connect`, and the device ID stays the same. Nothing from that attempt is saved. |
-| 27 | **Field rules:** on the setup page, try a 17-character hotspot name, a 5-character password, a device ID with a space, and a blank WiFi name. Also fold Device settings before saving. | The name box stops at 16 characters. The phone refuses to save the short password, the space and the blank WiFi name, and opens Device settings to show the wrong field. |
-| 28 | **Reset everything:** hold the reset button for 15 seconds, past `Release: WiFi` | The LCD shows `Reset all`. She restarts and opens `LPG-Connectivity` with `lpg-default-2026`. The setup page asks for a device ID again, with Device settings open. |
+| 24 | **Device ID shown:** open the setup page | Above Device settings: `Device ID: cu-001 · use it to add this monitor in the web app`. There's no Device ID field. |
+| 25 | **Device settings:** set the name to `LPG-Test` and a new 8+ character password. Save with the right home WiFi. Then hold the reset button for 5 seconds and let go. | The log shows the new hotspot name and `Hotspot password changed`, and `[INFO] Device ID: cu-001` after a restart. The hotspot then opens as `LPG-Test` with the new password. Device settings is folded; only the Device ID line shows, with no hotspot note. |
+| 26 | **Device settings with the wrong WiFi:** change the hotspot name, then save with a wrong home WiFi password | `Could not connect`, and the hotspot name stays the same. Nothing from that attempt is saved. |
+| 27 | **Field rules:** on the setup page, try a 17-character hotspot name, a 5-character password and a blank WiFi name. Also fold Device settings before saving. | The name box stops at 16 characters. The phone refuses to save the short password and the blank WiFi name, and opens Device settings to show the wrong field. |
+| 28 | **Reset everything:** hold the reset button for 15 seconds, past `Release: WiFi` | The LCD shows `Reset all`. She restarts and opens `LPG-Connectivity` with `lpg-default-2026`. |
 
 **How long it takes:** once the mother is on a stable channel, the child usually needs 3 failed sends (about 9 seconds) plus the search. If the mother's first WiFi attempt fails, she tries again about a minute after that attempt began. Allow **2-3 minutes after the router is back on** before marking a test as failed. `Child:Disconnect` may appear while they reconnect.
 
@@ -400,10 +400,9 @@ Record the old channel, new channel, reconnection time, and the `seq` values bef
 | The hotspot password doesn't work | Use the hotspot password (`lpg-default-2026`, or the one set on the setup page), **not** the home WiFi password. Forget the hotspot on the phone, then join it again. If nobody remembers it, hold the reset button for 15 seconds to go back to the default. |
 | `Release: WiFi` appeared, but nothing was reset | The reset only happens when you let go. Holding until 15 seconds resets everything instead. |
 | `[SETUP] ... NOT changed` in the log | That Device setting broke the rules in section 5 and kept its old value. The rest of the setup was saved. |
-| The web app stopped getting readings after setup | The device ID was probably changed. Check `[INFO] Device ID` in Serial Monitor and link the mother under that ID in the web app. If HiveMQ Cloud only allows certain device IDs, the readings are refused: ask Romeo to allow the new one. |
-| Save does nothing and Device settings opens | A field breaks its rule, or the device ID is still `device-setup-001`. The phone shows which field. |
-| `WARNING: still using the default device ID` | Hold the reset button for 5 seconds, let go, and set her own device ID on the setup page. |
-| Two mothers keep going offline and online in the web app | They have the same device ID. Give one of them a different ID on its setup page. |
+| The web app stopped getting readings after setup | Her device ID changed after an upload (now `cu-001`). Check `[INFO] Device ID` in Serial Monitor and add her under that ID in the web app. If HiveMQ Cloud only allows certain device IDs, the readings are refused: ask Romeo to allow the new one. |
+| Save does nothing and Device settings opens | A field breaks its rule. The phone shows which field. |
+| Two mothers keep going offline and online in the web app | They have the same device ID. Give one of them a different `DEVICE_ID` in the code and upload it again. |
 | The phone leaves the hotspot after you save | This can happen when the mother changes channel. Check the LED. If it's still blinking fast after 30 seconds, join the hotspot again. |
 | The reset button does nothing | Check that it connects GPIO27 to GND. Let go of it once after the mother starts, then hold it for 5 seconds and let go. |
 | The WiFi resets by itself | Check for a stuck button or a short between GPIO27 and GND. |

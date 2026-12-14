@@ -7,9 +7,9 @@
 //
 // Before uploading: copy secrets.example.h to secrets.h and fill it in.
 // First use: join the "LPG-Connectivity" hotspot on a phone and choose the home
-// WiFi. The same page can change the hotspot name, its password and the
-// device ID. To change the WiFi later, hold the reset button for 5 seconds,
-// then let go. Hold it for 15 seconds to put everything back to the defaults.
+// WiFi. The same page can change the hotspot name and its password. To change
+// the WiFi later, hold the reset button for 5 seconds, then let go. Hold it for
+// 15 seconds to put everything back to the defaults.
 // Tap the reset button to silence the buzzer for 5 minutes.
 // Board: DOIT ESP32 DEVKIT V1 or ESP32 Dev Module.
 // Serial Monitor: 115200 baud.
@@ -29,16 +29,13 @@
 #include "secrets.h"
 
 // ===================== CONFIG: change these =====================
-// Defaults for the setup hotspot and the cloud. Users can change all three on
-// the setup page, under "Device settings". Holding the reset button for 15
-// seconds brings these back. The hotspot password is NOT the home WiFi one.
+// Defaults for the setup hotspot. Users can change both on the setup page,
+// under "Device settings". Holding the reset button for 15 seconds brings
+// these back. The hotspot password is NOT the home WiFi one.
 const char DEFAULT_HOTSPOT_NAME[] = "LPG-Connectivity";      // 1-16 characters
 const char DEFAULT_HOTSPOT_PASSWORD[] = "lpg-default-2026";  // 8-63 characters
-// The web app knows the mother by her device ID. Every mother starts with
-// this one, so the setup page won't save until it's changed: two mothers with
-// the same ID would mix their readings. Use only letters, numbers, - and _.
-// A #define so the setup page's rule can include it.
-#define DEFAULT_DEVICE_ID "device-setup-001"
+
+#define DEVICE_ID "cu-001"
 
 const int RESET_BUTTON_PIN = 27;  // Push button between GPIO27 and GND
 const int STATUS_LED_PIN = 2;     // Built-in LED on many ESP32 boards: WiFi status
@@ -101,7 +98,6 @@ const float CRITICAL_CLEAR_G = CRITICAL_LPG_G + 25;  // 30 g
 const size_t HOTSPOT_NAME_MAX = 16;  // Fits on the LCD
 const size_t HOTSPOT_PASSWORD_MIN = 8;  // WPA2 needs 8-63 characters
 const size_t HOTSPOT_PASSWORD_MAX = 63;
-const size_t DEVICE_ID_MAX = 32;
 
 // Stops the build if a default breaks those limits
 static_assert(sizeof(DEFAULT_HOTSPOT_NAME) >= 2 && sizeof(DEFAULT_HOTSPOT_NAME) <= HOTSPOT_NAME_MAX + 1,
@@ -109,8 +105,6 @@ static_assert(sizeof(DEFAULT_HOTSPOT_NAME) >= 2 && sizeof(DEFAULT_HOTSPOT_NAME) 
 static_assert(sizeof(DEFAULT_HOTSPOT_PASSWORD) >= HOTSPOT_PASSWORD_MIN + 1 &&
               sizeof(DEFAULT_HOTSPOT_PASSWORD) <= HOTSPOT_PASSWORD_MAX + 1,
               "DEFAULT_HOTSPOT_PASSWORD must be 8-63 characters");
-static_assert(sizeof(DEFAULT_DEVICE_ID) >= 2 && sizeof(DEFAULT_DEVICE_ID) <= DEVICE_ID_MAX + 1,
-              "DEFAULT_DEVICE_ID must be 1-32 characters");
 
 // Gas and tilt states. Must be IDENTICAL in child.ino and mother.ino.
 enum AlertState : uint8_t {
@@ -191,11 +185,9 @@ String hotspotPassword;
 // Typed on the setup page. Saved only once the WiFi on the same page works.
 String pendingName;
 String pendingPassword;
-String pendingDeviceId;
 
 WiFiClientSecure secureClient;
 MQTTClient mqttClient(512);
-String deviceId;  // Device setting: the web app knows the mother by this
 bool clockStarted = false;
 bool clockWaitShown = false;
 bool mqttWasConnected = false;
@@ -271,10 +263,6 @@ bool isValidHotspotName(const String &name) {
   return hasOnly(name, 1, HOTSPOT_NAME_MAX, " -_.");
 }
 
-bool isValidDeviceId(const String &id) {
-  return hasOnly(id, 1, DEVICE_ID_MAX, "-_");
-}
-
 // 8-63 printable characters, as WPA2 needs
 bool isValidHotspotPassword(const String &password) {
   if (password.length() < HOTSPOT_PASSWORD_MIN || password.length() > HOTSPOT_PASSWORD_MAX) {
@@ -292,8 +280,6 @@ void loadDeviceSettings() {
   if (!isValidHotspotName(hotspotName)) hotspotName = DEFAULT_HOTSPOT_NAME;
   hotspotPassword = prefs.getString("apPass", DEFAULT_HOTSPOT_PASSWORD);
   if (!isValidHotspotPassword(hotspotPassword)) hotspotPassword = DEFAULT_HOTSPOT_PASSWORD;
-  deviceId = prefs.getString("devId", DEFAULT_DEVICE_ID);
-  if (!isValidDeviceId(deviceId)) deviceId = DEFAULT_DEVICE_ID;
 }
 
 bool hotspotUsesDefaults() {
@@ -301,19 +287,15 @@ bool hotspotUsesDefaults() {
 }
 
 // The Device settings, under the WiFi fields on the setup page. The section
-// is open while the device ID is still the default, because it must be
-// changed, and folded after that. WiFiManager draws each field as a label and
-// an input box. The phone checks the rules before sending, and
-// saveDeviceSettings() checks them again. oninvalid unfolds the section, so
-// the phone can show which field is wrong even if it was folded. Otherwise
-// Save would silently do nothing.
-WiFiManagerParameter idReminder(
-    "<p class='devnote'>Give this monitor its own <b>device ID</b> below before saving. "
-    "Every new monitor starts with the same one.</p>");
+// is folded. WiFiManager draws each field as a label and an input box. The
+// phone checks the rules before sending, and saveDeviceSettings() checks them
+// again. oninvalid unfolds the section, so the phone can show which field is
+// wrong even if it was folded. Otherwise Save would silently do nothing.
+WiFiManagerParameter idNote(
+    "<p class='devnote opt'>Device ID: <b>" DEVICE_ID "</b> &middot; use it to add this monitor in the web app</p>");
 WiFiManagerParameter hotspotReminder(
     "<p class='devnote opt'>The hotspot name or password is still the default. Changing them "
     "under <b>Device settings</b> is recommended.</p>");
-WiFiManagerParameter settingsStartOpen("<details open><summary>Device settings</summary>");
 WiFiManagerParameter settingsStart("<details><summary>Device settings</summary>");
 WiFiManagerParameter hotspotNameField("apname", "Hotspot name", "", HOTSPOT_NAME_MAX,
     "required pattern='[A-Za-z0-9 _.\\-]+' title='Letters, numbers, spaces, - _ and . only' "
@@ -322,14 +304,9 @@ WiFiManagerParameter hotspotPasswordField("appass", "Hotspot password", "", HOTS
     "type='password' pattern='[ -~]{8,63}' title='8-63 characters' "
     "placeholder='Leave blank to keep it' autocomplete='new-password' "
     "oninvalid='this.parentNode.open=true'");
-// (?!...) refuses the default ID
-WiFiManagerParameter deviceIdField("devid", "Device ID", "", DEVICE_ID_MAX,
-    "required pattern='(?!" DEFAULT_DEVICE_ID "$)[A-Za-z0-9_\\-]+' "
-    "title='Your own ID, not " DEFAULT_DEVICE_ID ". Letters, numbers, - and _ only' "
-    "autocapitalize='none' autocorrect='off' oninvalid='this.parentNode.open=true'");
 WiFiManagerParameter settingsEnd(
     "<p class='hint'>A new hotspot name and password work from the next time the hotspot "
-    "opens. After changing the device ID, link this monitor again in the web app.</p></details>");
+    "opens.</p></details>");
 
 // WiFiManager calls this when the setup page is sent, before testing the WiFi.
 // Keep what was typed until the WiFi works, and empty the password box so the
@@ -337,7 +314,6 @@ WiFiManagerParameter settingsEnd(
 void onSetupFieldsSent() {
   pendingName = hotspotNameField.getValue();
   pendingPassword = hotspotPasswordField.getValue();
-  pendingDeviceId = deviceIdField.getValue();
   hotspotPasswordField.setValue("", HOTSPOT_PASSWORD_MAX);
 }
 
@@ -345,7 +321,6 @@ void onSetupFieldsSent() {
 // rules keeps its old value. Never print the password.
 void saveDeviceSettings() {
   pendingName.trim();
-  pendingDeviceId.trim();
 
   if (pendingName != hotspotName) {
     if (isValidHotspotName(pendingName) && prefs.putString("apName", pendingName) > 0) {
@@ -364,28 +339,7 @@ void saveDeviceSettings() {
       Serial.println("[SETUP] Hotspot password NOT changed: use 8-63 characters");
     }
   }
-
-  if (pendingDeviceId != deviceId) {
-    if (pendingDeviceId != DEFAULT_DEVICE_ID && isValidDeviceId(pendingDeviceId) &&
-        prefs.putString("devId", pendingDeviceId) > 0) {
-      deviceId = pendingDeviceId;
-      setCloudWill();  // So "offline" is reported for the new ID
-      Serial.printf("[SETUP] Device ID: %s. Link it again in the web app.\n", deviceId.c_str());
-    } else {
-      Serial.println("[SETUP] Device ID NOT changed: use 1-32 letters, numbers, - or _, "
-                     "and not the default");
-    }
-  }
-  warnIfDefaultDeviceId();
   pendingPassword = "";
-}
-
-// The phone won't save the setup page with the default device ID, but a
-// mother updated from older code keeps it until someone opens the page.
-void warnIfDefaultDeviceId() {
-  if (deviceId != DEFAULT_DEVICE_ID) return;
-  Serial.println("[INFO] WARNING: still using the default device ID " DEFAULT_DEVICE_ID
-                 ". Hold the reset button for 5 seconds and set her own on the setup page.");
 }
 
 // WiFiManager calls this when the user submits the setup page.
@@ -443,14 +397,11 @@ void startSetupHotspot() {
   // Device settings under the WiFi fields, filled in with the current values.
   // The password box stays empty: blank keeps the current password.
   hotspotNameField.setValue(hotspotName.c_str(), HOTSPOT_NAME_MAX);
-  deviceIdField.setValue(deviceId.c_str(), DEVICE_ID_MAX);
-  bool idIsDefault = deviceId == DEFAULT_DEVICE_ID;  // Must be changed
-  if (idIsDefault) wifiManager.addParameter(&idReminder);
+  wifiManager.addParameter(&idNote);
   if (hotspotUsesDefaults()) wifiManager.addParameter(&hotspotReminder);  // Optional
-  wifiManager.addParameter(idIsDefault ? &settingsStartOpen : &settingsStart);
+  wifiManager.addParameter(&settingsStart);
   wifiManager.addParameter(&hotspotNameField);
   wifiManager.addParameter(&hotspotPasswordField);
-  wifiManager.addParameter(&deviceIdField);
   wifiManager.addParameter(&settingsEnd);
   wifiManager.setSaveParamsCallback(onSetupFieldsSent);
 
@@ -565,7 +516,7 @@ void updateWifi() {
 // ----------------------------- CLOUD -----------------------------
 
 String topicPath(const char *name) {
-  return "smartlpg/v1/devices/" + deviceId + "/" + name;
+  return String("smartlpg/v1/devices/" DEVICE_ID "/") + name;
 }
 
 bool isClockSynced() {
@@ -582,14 +533,13 @@ bool publishJson(const char *topicName, const JsonDocument &payload, bool retain
 }
 
 // If the mother drops off without saying goodbye, the broker reports her
-// offline. Set again when the device ID changes on the setup page.
+// offline.
 void setCloudWill() {
   mqttClient.setWill(topicPath(CONNECTION_TOPIC).c_str(), "{\"connection\":\"offline\"}", true, 1);
 }
 
 void setupCloud() {
-  Serial.printf("[INFO] Device ID: %s\n", deviceId.c_str());
-  if (!setupMode) warnIfDefaultDeviceId();  // In setup, the page asks for a new one
+  Serial.println("[INFO] Device ID: " DEVICE_ID);
 
   secureClient.setInsecure();  // No root certificate: still encrypted, but the broker isn't verified
   secureClient.setConnectionTimeout(MQTT_TIMEOUT_MS);  // The 30 s default would freeze loop() while the internet is down
@@ -603,14 +553,14 @@ void setupCloud() {
 void connectMqtt() {
   mqttTried = true;
   mqttAttemptMs = millis();
-  if (!mqttClient.connect(deviceId.c_str(), MQTT_USERNAME, MQTT_PASSWORD)) {
+  if (!mqttClient.connect(DEVICE_ID, MQTT_USERNAME, MQTT_PASSWORD)) {
     mqttAttemptMs = millis();  // Count the wait from the end, so loop() runs freely between slow attempts
     Serial.printf("[MQTT] Could not connect to %s:%u (error %d, return code %d). Will retry.\n",
                   MQTT_HOST, MQTT_PORT, (int)mqttClient.lastError(), (int)mqttClient.returnCode());
     return;
   }
   mqttWasConnected = true;
-  Serial.printf("[MQTT] Connected as %s\n", deviceId.c_str());
+  Serial.println("[MQTT] Connected as " DEVICE_ID);
 
   JsonDocument online;
   online["connection"] = "online";
@@ -792,7 +742,7 @@ void silenceAlarm() {
 void resetAndRestart(bool everything) {
   setBuzzer(false);
   if (everything) {
-    Serial.println("[BUTTON] Restoring the default hotspot name, password and device ID, "
+    Serial.println("[BUTTON] Restoring the default hotspot name and password, "
                    "erasing the saved WiFi and restarting...");
     showLines("Reset all", "Restarting...");
     prefs.clear();  // WiFi and Device settings. The child keeps its own settings.
@@ -808,7 +758,7 @@ void resetAndRestart(bool everything) {
 
 // Tap to silence the buzzer. Hold for 5 seconds, then let go, to erase the
 // saved WiFi and open the setup hotspot. Keep holding until 15 seconds to also
-// restore the default hotspot name, password and device ID.
+// restore the default hotspot name and password.
 void checkResetButton() {
   if (digitalRead(RESET_BUTTON_PIN) == HIGH) {  // Released
     if (buttonPressed) {
