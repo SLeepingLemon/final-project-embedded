@@ -167,7 +167,7 @@ The button doesn't need a resistor. With a 4-leg button, use two **diagonally op
 
 The LEDs may pause briefly while the mother scans or tests a WiFi connection.
 
-**The reset button:** tap it to silence the buzzer for 5 minutes. Hold it for 5 seconds to reset the WiFi (section 5).
+**The reset button:** tap it to silence the buzzer for 5 minutes. Hold it for 5 seconds, then let go, to reset the WiFi. Hold it for 15 seconds to reset everything, including the hotspot name, password and device ID (section 5).
 
 ## 4. Upload and run
 
@@ -181,7 +181,7 @@ The LEDs may pause briefly while the mother scans or tests a WiFi connection.
 
    This MAC is only an example. Use the one from **your mother board**.
 2. **Add it to the child.** In `child/child.ino`, replace the whole `MOTHER_MAC` line.
-3. **Upload the mother.** Copy `mother/secrets.example.h` to `mother/secrets.h` and fill in your HiveMQ Cloud host, username and password. Never commit `secrets.h`. Open `mother/mother.ino`, set a different `SETUP_PASSWORD` for each mother, and upload it. This replaces the MAC printer. You can test the child before setting up WiFi (section 5).
+3. **Upload the mother.** Copy `mother/secrets.example.h` to `mother/secrets.h` and fill in your HiveMQ Cloud host, username and password. Never commit `secrets.h`. Open `mother/mother.ino` and upload it. Every mother starts with the same default hotspot name, password and device ID. The setup page requires a new device ID (section 5). This replaces the MAC printer. You can test the child before setting up WiFi (section 5).
 4. **Upload the child.** Connect the child, check its board and port, then upload `child/child.ino`. Check the port each time so you don't upload to the wrong board.
 5. **Check both logs.** The numbers will differ. The weight won't be accurate until you calibrate it.
 
@@ -203,7 +203,7 @@ The LEDs may pause briefly while the mother scans or tests a WiFi connection.
 
    ```text
    [INFO] Channel: 1, saved WiFi: none
-   [SETUP] Join the hotspot "LPG-Setup-7648" (password on the label)
+   [SETUP] Join the hotspot "LPG-Connectivity", password lpg-default-2026
    [RECV] ch=1 seq=2 weight=1.250 kg gas=warming up tilt=upright not saved child_uptime=7200 ms
    ```
 
@@ -233,25 +233,42 @@ To see both logs at once, use a separate serial monitor or computer for the seco
 
 Users don't need to change any code or open the case. **The child never needs the WiFi password.**
 
-**Before giving a mother to a household:** put her hotspot name and `SETUP_PASSWORD` on her label, and give each mother a different password. Keep both private, including in shared code and screenshots.
+Every mother starts with these defaults, set in CONFIG:
+
+| Setting | Default | Rules |
+|---|---|---|
+| Hotspot name | `LPG-Connectivity` | 1-16 letters, numbers, spaces, `-`, `_` or `.` (fits on the LCD) |
+| Hotspot password | `lpg-default-2026` | 8-63 characters. This is **not** the home WiFi password. |
+| Device ID | `device-setup-001` | 1-32 letters, numbers, `-` or `_`. The web app knows the mother by this. **Must be changed:** the setup page won't save with the default. |
+
+The defaults are in the shared code, so anyone can find them. Changing the hotspot name and password is recommended. **Give each mother a different device ID.** Two mothers with the same ID mix up their readings in the web app and keep disconnecting each other from HiveMQ Cloud. The page refuses the default ID, but it can't tell whether another mother already uses the ID you type, so keep a list of the IDs you've given out.
+
+> **Romeo's data contract** (`mqtt-firestore-contract.md` in LPG-MQTT-Consumer) still says the device ID is `lpg-` + the mother's MAC. Update it to match, and make sure HiveMQ Cloud lets the mothers' login publish under any device ID.
 
 1. Turn on the mother. On first use, the LED blinks fast. The hotspot stays open until setup is finished.
-2. On a phone, join **LPG-Setup-XXXX** using the password on the label. `XXXX` is the end of that mother's MAC. If the phone says there's no internet, stay connected.
+2. On a phone, join **LPG-Connectivity** with the password `lpg-default-2026`, or the name and password set on her setup page. If the phone says there's no internet, stay connected.
 3. The setup page should open by itself. If it doesn't, turn off mobile data and go to `http://192.168.4.1` (**not** https).
-4. Tap **Configure WiFi**. Choose the home's **2.4 GHz** WiFi, enter its password and save.
-5. Wait up to 30 seconds. The phone may leave the hotspot when the mother changes channel, so **check the LED instead of the page**:
+4. Tap **Configure WiFi**. Choose the home's **2.4 GHz** WiFi and enter its password.
+5. Under **Device settings**, enter the mother's own device ID. While she still has the default ID, this section is open and a red note asks for it, and **Save won't work until you change it**. You can also change the hotspot name and password here. A grey note recommends it while they're still the defaults, but it's optional. The fields are filled in with the current values. Leave the hotspot password blank to keep it. On later visits, once the ID has been changed, the section is folded: tap **Device settings** to open it.
+6. Tap **Save** and wait up to 30 seconds. The phone may leave the hotspot when the mother changes channel, so **check the LED instead of the page**:
    - **Always on:** the WiFi works and setup is done. The hotspot closes, and the mother reconnects by herself after a restart. If Serial Monitor shows `could not save`, she'll need to be set up again after a restart.
-   - **Still blinking fast:** it didn't connect. Join the hotspot again and check the details. **Details that don't work aren't saved.**
+   - **Still blinking fast:** it didn't connect. Join the hotspot again and check the details. **Details that don't work aren't saved**, and neither are the Device settings sent with them.
 
-**To change the WiFi:** with the mother already on, hold the reset button for 5 seconds, then release it. She erases her saved WiFi, restarts and opens the hotspot. The child's saved channel, tare, calibration and upright position aren't affected.
+**After saving the Device settings:** a new hotspot name and password take effect the next time the hotspot opens. A new device ID takes effect straight away, so **link the mother again in the web app** under her new ID. Her Serial Monitor shows each change, but never the password.
+
+**To change the WiFi:** with the mother already on, hold the reset button for 5 seconds. When the LCD shows `Release: WiFi`, let go. She erases her saved WiFi, restarts and opens the hotspot with her current name and password. The Device settings, and the child's saved channel, tare, calibration and upright position, aren't affected.
+
+**If the hotspot password is forgotten:** hold the reset button for 15 seconds, past the `Release: WiFi` prompt, until the LCD shows `Reset all`. She erases her saved WiFi, puts the hotspot name, password and device ID back to the defaults, and opens the `LPG-Connectivity` hotspot. The setup page then asks for a device ID again: enter the same one as before, so the web app keeps her readings together. Uploading the code again does **not** reset them, because saved settings survive an upload.
+
+**A mother updated from older code** keeps her saved WiFi, so the hotspot doesn't open, and her device ID becomes `device-setup-001`. Her Serial Monitor shows `WARNING: still using the default device ID`. Hold the reset button for 5 seconds, let go, and set her own ID on the setup page.
 
 **If the router is off:** the mother keeps her saved WiFi and tries again about once a minute. **The hotspot stays closed.** If the WiFi name or password changes, use the reset button.
 
 Readings may pause during setup while the mother scans, connects or changes channel. The child then finds her again by itself.
 
-**The setup page's look** (red and white, the gas tank logo, the title **LPG Monitoring System** and the steps on the first page) is in `SETUP_PAGE_STYLE` and `SETUP_PAGE_INTRO` in `mother.ino`. WiFiManager builds the pages, and these only restyle them. The phone has no internet while it's on the hotspot, so keep everything inside them: online fonts, images and CSS frameworks won't load. Keep them small, because the mother is near her memory limit.
+**The setup page's look** (red and white, the gas tank logo, the title **LPG Monitoring System** and the steps on the first page) is in `SETUP_PAGE_STYLE` and `SETUP_PAGE_INTRO`, at the end of `mother.ino`. **Keep them at the end:** Arduino's automatic function declarations get lost inside these raw strings, so a function placed after them fails with `was not declared in this scope`. WiFiManager builds the pages, and these only restyle them. The phone has no internet while it's on the hotspot, so keep everything inside them: online fonts, images and CSS frameworks won't load. Keep them small, because the mother is near her memory limit.
 
-**Security:** the setup page uses HTTP, so the hotspot's WPA2 password protects the home WiFi password while it's being sent. Extra WiFiManager pages, such as firmware upload, are blocked. The home WiFi details are stored on the mother **without flash encryption**, so someone who has the board could read them. Reset the WiFi before giving the device away. A reset isn't a guaranteed secure erase, so use **Erase All Flash Before Sketch Upload** if you need to clear the whole chip.
+**Security:** the setup page uses HTTP, so the hotspot's WPA2 password protects the home WiFi password while it's being sent. While the default `lpg-default-2026` is in use, anyone who knows it can join the hotspot whenever it's open, so change it on the setup page. Extra WiFiManager pages, such as firmware upload, are blocked. The home WiFi details and the Device settings are stored on the mother **without flash encryption**, so someone who has the board could read them. Hold the reset button for 15 seconds before giving the device away. A reset isn't a guaranteed secure erase, so use **Erase All Flash Before Sketch Upload** if you need to clear the whole chip.
 
 ## 6. Calibrate the load cell
 
@@ -340,7 +357,7 @@ For tests 2-5, use a 2.4 GHz router whose channel you can change. Set it to a **
 | 6 | **Child stops sending:** unplug the child for at least 20 seconds, then plug it back in | The mother's log shows `no readings for 15 seconds`, then readings return. If there's an LCD, it shows `Child:Disconnect` until they do. |
 | 7 | **Wrong password:** reset the WiFi, then enter the wrong password on the setup page. Restart the mother. | She shows `Could not connect`, and the hotspot stays open. After the restart, she shows `saved WiFi: none` and opens the hotspot again. |
 | 8 | **Router off:** with the WiFi saved, turn off the router for 3 minutes, then turn it back on | The hotspot stays closed. The mother keeps getting readings, with possible short gaps, then reconnects. |
-| 9 | **Reset button:** with no alarm, tap it, then hold it for 5 seconds | Tapping it shows `No alarm to silence` and doesn't reset anything. Holding it erases the saved WiFi and opens the hotspot. |
+| 9 | **Reset button:** with no alarm, tap it. Then hold it for 5 seconds and let go when the LCD shows `Release: WiFi`. | Tapping it shows `No alarm to silence` and doesn't reset anything. Letting go after 5 seconds erases the saved WiFi and opens the hotspot with the same name and password as before. |
 | 10 | **Blocked pages:** while on the hotspot, open `http://192.168.4.1/update` and `http://192.168.4.1/erase` | Both show `Not found` |
 | 11 | **Both boards updated:** upload the latest child and mother | The mother's `[RECV]` lines show `gas=` and `tilt=`, and she never shows `Ignored a ... packet` |
 | 12 | **Gas warm-up:** restart the child | It shows `gas=warming up` for 60 seconds, then `[GAS] Warmed up. No gas sensed.` |
@@ -355,6 +372,11 @@ For tests 2-5, use a 2.4 GHz router whose channel you can change. Set it to a **
 | 21 | **Lost signal during an alarm:** during a gas or tilt alarm, unplug the child | After 15 seconds the LCD shows `Child:Disconnect`, and the alarm keeps sounding |
 | 22 | **Cloud status on the LCD:** with WiFi set up and `secrets.h` filled in, watch line 2. Then turn off the router, and turn it back on. | `WiFi: Online` once the log shows `[MQTT] Connected`. `WiFi: Offline` soon after the router goes off, then `WiFi: Online` again after she reconnects. |
 | 23 | **Full cylinder:** with the empty cylinder tared, put on a full one (500 g of gas) | `30 days left` and `NET WEIGHT: 500g`. A reading a few grams over 500 g still shows 30 days. |
+| 24 | **Default ID refused:** on a fresh setup page, choose the home WiFi but leave the device ID as `device-setup-001`, then tap Save | Device settings is already open with the red note. The phone refuses to save and points at the device ID. |
+| 25 | **Device settings:** set the name to `LPG-Test`, a new 8+ character password and the ID `device-test-002`. Save with the right home WiFi. Then hold the reset button for 5 seconds and let go. | The log shows the new hotspot name, `Hotspot password changed` and the new device ID, and `[INFO] Device ID: device-test-002` after a restart. The hotspot then opens as `LPG-Test` with the new password. Device settings is folded, with no red or grey note. |
+| 26 | **Device settings with the wrong WiFi:** change the device ID, then save with a wrong home WiFi password | `Could not connect`, and the device ID stays the same. Nothing from that attempt is saved. |
+| 27 | **Field rules:** on the setup page, try a 17-character hotspot name, a 5-character password, a device ID with a space, and a blank WiFi name. Also fold Device settings before saving. | The name box stops at 16 characters. The phone refuses to save the short password, the space and the blank WiFi name, and opens Device settings to show the wrong field. |
+| 28 | **Reset everything:** hold the reset button for 15 seconds, past `Release: WiFi` | The LCD shows `Reset all`. She restarts and opens `LPG-Connectivity` with `lpg-default-2026`. The setup page asks for a device ID again, with Device settings open. |
 
 **How long it takes:** once the mother is on a stable channel, the child usually needs 3 failed sends (about 9 seconds) plus the search. If the mother's first WiFi attempt fails, she tries again about a minute after that attempt began. Allow **2-3 minutes after the router is back on** before marking a test as failed. `Child:Disconnect` may appear while they reconnect.
 
@@ -362,7 +384,7 @@ For tests 2-5, use a 2.4 GHz router whose channel you can change. Set it to a **
 
 Record the old channel, new channel, reconnection time, and the `seq` values before and after. Readings that fail to send are not stored or sent again later.
 
-**Never share or commit the real `SETUP_PASSWORD`**, and hide it and your WiFi name in screenshots.
+**Never share a hotspot password set on the setup page**, and hide it and your WiFi name in screenshots. Only the default `lpg-default-2026` belongs in the code.
 
 ## 9. Troubleshooting
 
@@ -373,11 +395,17 @@ Record the old channel, new channel, reconnection time, and the `seq` values bef
 | Every channel shows `0/3` | Check that the mother is on and running `mother.ino`. Compare `MOTHER_MAC` with the **Station MAC** in her startup log. Don't use `softAPmacAddress()`: that's the access point MAC, which is different. Use the new MAC if you replace the mother board. |
 | The child shows `OK`, but the mother shows no readings | `OK` only confirms that her radio received the packet. Make sure the **latest** `mother.ino` is running and that `LpgPacket` is the same in both files. An old mother ignores the new, bigger packets without any message. |
 | The mother shows `Ignored a 12-byte packet` | The child still runs the old code. Upload the latest `child.ino`. If it's a different number, check that `AlertState` and `LpgPacket` are identical in both files. |
-| You can't see the `LPG-Setup-XXXX` hotspot | Check for fast blinking. If the LED is always on or blinking slowly, WiFi is already saved, so hold the reset button for 5 seconds. Also check Serial Monitor for errors. |
+| You can't see the `LPG-Connectivity` hotspot | Check for fast blinking. If the LED is always on or blinking slowly, WiFi is already saved, so hold the reset button for 5 seconds and let go. If her hotspot name was changed, look for that name instead: Serial Monitor shows it at startup. |
 | The setup page doesn't open | Stay on the hotspot, turn off mobile data and any VPN, then go to `http://192.168.4.1`. |
-| The hotspot password doesn't work | Use the mother's `SETUP_PASSWORD`, **not** the home WiFi password. Forget the hotspot on the phone, then join it again. |
+| The hotspot password doesn't work | Use the hotspot password (`lpg-default-2026`, or the one set on the setup page), **not** the home WiFi password. Forget the hotspot on the phone, then join it again. If nobody remembers it, hold the reset button for 15 seconds to go back to the default. |
+| `Release: WiFi` appeared, but nothing was reset | The reset only happens when you let go. Holding until 15 seconds resets everything instead. |
+| `[SETUP] ... NOT changed` in the log | That Device setting broke the rules in section 5 and kept its old value. The rest of the setup was saved. |
+| The web app stopped getting readings after setup | The device ID was probably changed. Check `[INFO] Device ID` in Serial Monitor and link the mother under that ID in the web app. If HiveMQ Cloud only allows certain device IDs, the readings are refused: ask Romeo to allow the new one. |
+| Save does nothing and Device settings opens | A field breaks its rule, or the device ID is still `device-setup-001`. The phone shows which field. |
+| `WARNING: still using the default device ID` | Hold the reset button for 5 seconds, let go, and set her own device ID on the setup page. |
+| Two mothers keep going offline and online in the web app | They have the same device ID. Give one of them a different ID on its setup page. |
 | The phone leaves the hotspot after you save | This can happen when the mother changes channel. Check the LED. If it's still blinking fast after 30 seconds, join the hotspot again. |
-| The reset button does nothing | Check that it connects GPIO27 to GND. Let go of it once after the mother starts, then hold it for 5 seconds. |
+| The reset button does nothing | Check that it connects GPIO27 to GND. Let go of it once after the mother starts, then hold it for 5 seconds and let go. |
 | The WiFi resets by itself | Check for a stuck button or a short between GPIO27 and GND. |
 | `WiFiManager.h: No such file or directory` | Install **WiFiManager** by **tzapu** from Library Manager. |
 | `secrets.h: No such file or directory` | Copy `mother/secrets.example.h` to `mother/secrets.h` and fill it in (section 4, step 3). |
