@@ -10,7 +10,7 @@
 // WiFi. The same page can change the hotspot name and its password. To change
 // the WiFi later, hold the reset button for 5 seconds, then let go. Hold it for
 // 15 seconds to put everything back to the defaults.
-// Tap the reset button to silence the buzzer for 5 minutes.
+// Tap the reset button to silence the buzzer for 5 minutes, or to stop a gas alarm once the gas is gone.
 // Board: DOIT ESP32 DEVKIT V1 or ESP32 Dev Module.
 // Serial Monitor: 115200 baud.
 
@@ -166,6 +166,7 @@ uint8_t activeAlarm = ALARM_NONE;
 uint32_t alarmStartMs = 0;  // When the current alarm's pattern started
 bool silenced = false;
 uint32_t silencedMs = 0;
+bool gasLatched = false;
 
 uint8_t espNowChannel = START_CHANNEL;  // Last known good channel
 bool wifiConnecting = false;
@@ -697,12 +698,13 @@ bool patternOn(uint8_t alarm, uint32_t elapsedMs) {
 // Low and critical LPG don't sound: the LCD's days left and the web app show them.
 uint8_t findAlarm() {
   if (!hasReading) return ALARM_NONE;
-  if (latest.gas == ALERT_ALARM) return ALARM_GAS;
+  if (latest.gas == ALERT_ALARM || gasLatched) return ALARM_GAS;
   if (latest.tilt == ALERT_ALARM) return ALARM_TILT;
   return ALARM_NONE;
 }
 
 void updateAlarm() {
+  if (hasReading && latest.gas == ALERT_ALARM) gasLatched = true;
   uint8_t alarm = findAlarm();
   if (alarm != activeAlarm) {
     if (alarm == ALARM_NONE) {
@@ -727,6 +729,11 @@ void updateAlarm() {
 void silenceAlarm() {
   if (activeAlarm == ALARM_NONE) {
     Serial.println("[BUTTON] No alarm to silence. Hold 5 seconds, then let go, to reset the WiFi.");
+    return;
+  }
+  if (gasLatched && latest.gas != ALERT_ALARM) {
+    gasLatched = false;
+    Serial.println("[BUTTON] Gas alarm stopped");
     return;
   }
   silenced = true;
