@@ -3,7 +3,7 @@
 // child link and the cloud connection. A gas leak or a tilt sounds the buzzer
 // and flashes the alarm LED. Everything also appears in Serial Monitor.
 // Only the mother will ever join home WiFi. Mother publishes the readings to
-// HiveMQ Cloud over MQTT.
+// EMQX Cloud over MQTT.
 //
 // Before uploading: copy secrets.example.h to secrets.h and fill it in.
 // First use: join the "LPG-Connectivity" hotspot on a phone and choose the home
@@ -83,7 +83,7 @@ const uint32_t LCD_SWAP_MS = 2000;  // Line 2 of the LCD switches this often
 const uint16_t MQTT_PORT = 8883;
 const int MQTT_KEEP_ALIVE_S = 60;
 const uint32_t MQTT_RETRY_MS = 10000;
-const int MQTT_TIMEOUT_MS = 5000;  // HiveMQ Cloud is overseas: the 1 s default can miss a QoS 1 ack
+const int MQTT_TIMEOUT_MS = 5000;  // The broker is overseas: the 1 s default can miss a QoS 1 ack
 const uint32_t TLS_HANDSHAKE_TIMEOUT_S = 15;  // The library's 120 s default could freeze loop() for 2 minutes
 const time_t JAN_1_2024 = 1704067200;  // Any earlier clock means NTP hasn't synced yet
 const char CONNECTION_TOPIC[] = "connection";

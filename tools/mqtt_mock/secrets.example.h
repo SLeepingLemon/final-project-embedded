@@ -4,6 +4,6 @@
 const char WIFI_SSID[] = "CHANGE-ME";      // 2.4 GHz only: the C3 can't join 5 GHz
 const char WIFI_PASSWORD[] = "CHANGE-ME";
 
-const char MQTT_HOST[] = "CHANGE-ME";      // HiveMQ Cloud Overview tab, e.g. xxxx.s1.eu.hivemq.cloud
-const char MQTT_USERNAME[] = "CHANGE-ME";  // HiveMQ Cloud Access Management > Credentials
+const char MQTT_HOST[] = "CHANGE-ME";      // EMQX Cloud deployment Overview: address, e.g. xxxx.ala.asia-southeast1.emqxsl.com
+const char MQTT_USERNAME[] = "CHANGE-ME";  // EMQX Cloud Access Control > Authentication
 const char MQTT_PASSWORD[] = "CHANGE-ME";

@@ -56,7 +56,7 @@ Open **Library Manager** and install:
 | **HX711 Arduino Library** | Bogdan Necula, Andreas Motl | Reads the load cell amplifier |
 | **LiquidCrystal I2C** | Frank de Brabander | Controls the LCD |
 | **WiFiManager** (2.0.17) | tzapu | Runs the mother's WiFi setup hotspot and page |
-| **MQTT** (2.6.0) | Joel Gaehwiler | Publishes the mother's readings to HiveMQ Cloud |
+| **MQTT** (2.6.0) | Joel Gaehwiler | Publishes the mother's readings to EMQX Cloud |
 | **ArduinoJson** (7.x) | Benoit Blanchon | Builds the mother's MQTT messages |
 
 Other libraries have similar names, so check the author. If `LiquidCrystal_I2C` 1.1.4 by Frank de Brabander is already installed, you can keep it. You may see a warning that the LCD library is made for `avr`. That warning alone doesn't stop the code from compiling. ArduinoJson must be version 7: version 6 doesn't compile with this code.
@@ -181,7 +181,7 @@ The LEDs may pause briefly while the mother scans or tests a WiFi connection.
 
    This MAC is only an example. Use the one from **your mother board**.
 2. **Add it to the child.** In `child/child.ino`, replace the whole `MOTHER_MAC` line.
-3. **Upload the mother.** Copy `mother/secrets.example.h` to `mother/secrets.h` and fill in your HiveMQ Cloud host, username and password. Never commit `secrets.h`. Open `mother/mother.ino` and upload it. Every mother starts with the same default hotspot name and password. Her device ID is `cu-001`, set in the code. This replaces the MAC printer. You can test the child before setting up WiFi (section 5).
+3. **Upload the mother.** Copy `mother/secrets.example.h` to `mother/secrets.h` and fill in your EMQX Cloud address, username and password. Never commit `secrets.h`. Open `mother/mother.ino` and upload it. Every mother starts with the same default hotspot name and password. Her device ID is `cu-001`, set in the code. This replaces the MAC printer. You can test the child before setting up WiFi (section 5).
 4. **Upload the child.** Connect the child, check its board and port, then upload `child/child.ino`. Check the port each time so you don't upload to the wrong board.
 5. **Check both logs.** The numbers will differ. The weight won't be accurate until you calibrate it.
 
@@ -219,7 +219,7 @@ The LCD shows the days of gas left on line 1. Line 2 switches every 2 seconds be
 - **Net weight** is the gas alone, in whole grams. The child is tared with the empty cylinder on, so the cylinder's own 38 g isn't counted (section 6).
 - **Days left** = net weight ÷ `FULL_LPG_G` (500 g) × `FULL_DAYS` (30), rounded down. A full 500 g lasts 30 days, so each day is about 16.7 g: 250 g shows 15 days. It never shows more than 30. It's an estimate, not measured usage.
 - **`Child:Disconnect`** appears after 15 seconds without readings. The days and net weight then stay at the last weight the child sent.
-- **`WiFi: Online`** means the readings can reach the web app: she's on the home WiFi **and** connected to HiveMQ Cloud. Otherwise it shows `WiFi: Offline`.
+- **`WiFi: Online`** means the readings can reach the web app: she's on the home WiFi **and** connected to EMQX Cloud. Otherwise it shows `WiFi: Offline`.
 - **During a gas or tilt alarm,** every other turn of line 2 shows the alarm: `GAS LEAK!`, weight, `GAS LEAK!`, child, `GAS LEAK!`, WiFi.
 - **Line 1 shows a message instead** if the child can't read the HX711 (**Scale error**), the cylinder is lifted off (**No cylinder**), or nothing has arrived since startup (**No reading yet**). The net weight then shows `NET WEIGHT:  --`.
 
@@ -241,9 +241,9 @@ Every mother starts with these defaults, set in CONFIG:
 | Hotspot password | `lpg-default-2026` | 8-63 characters. This is **not** the home WiFi password. |
 | Device ID | `cu-001` | Set in the code (`DEVICE_ID`), not on the setup page. The web app knows the mother by this. Lowercase only. |
 
-The defaults are in the shared code, so anyone can find them. Changing the hotspot name and password is recommended. **One mother for now.** A second mother needs a different `DEVICE_ID` before its upload: two with the same ID mix up their readings and keep disconnecting each other from HiveMQ Cloud.
+The defaults are in the shared code, so anyone can find them. Changing the hotspot name and password is recommended. **One mother for now.** A second mother needs a different `DEVICE_ID` before its upload: two with the same ID mix up their readings and keep disconnecting each other from EMQX Cloud.
 
-> **Romeo's data contract** (`mqtt-firestore-contract.md` in LPG-MQTT-Consumer) still says the device ID is `lpg-` + the mother's MAC. Update it to `cu-001`, and make sure HiveMQ Cloud lets the mothers' login publish under any device ID.
+> **Romeo's data contract** (`mqtt-firestore-contract.md` in LPG-MQTT-Consumer) still says the device ID is `lpg-` + the mother's MAC. Update it to `cu-001`, and make sure EMQX Cloud lets the mothers' login publish under any device ID.
 
 1. Turn on the mother. On first use, the LED blinks fast. The hotspot stays open until setup is finished.
 2. On a phone, join **LPG-Connectivity** with the password `lpg-default-2026`, or the name and password set on her setup page. If the phone says there's no internet, stay connected.
@@ -400,7 +400,7 @@ Record the old channel, new channel, reconnection time, and the `seq` values bef
 | The hotspot password doesn't work | Use the hotspot password (`lpg-default-2026`, or the one set on the setup page), **not** the home WiFi password. Forget the hotspot on the phone, then join it again. If nobody remembers it, hold the reset button for 15 seconds to go back to the default. |
 | `Release: WiFi` appeared, but nothing was reset | The reset only happens when you let go. Holding until 15 seconds resets everything instead. |
 | `[SETUP] ... NOT changed` in the log | That Device setting broke the rules in section 5 and kept its old value. The rest of the setup was saved. |
-| The web app stopped getting readings after setup | Her device ID changed after an upload (now `cu-001`). Check `[INFO] Device ID` in Serial Monitor and add her under that ID in the web app. If HiveMQ Cloud only allows certain device IDs, the readings are refused: ask Romeo to allow the new one. |
+| The web app stopped getting readings after setup | Her device ID changed after an upload (now `cu-001`). Check `[INFO] Device ID` in Serial Monitor and add her under that ID in the web app. If EMQX Cloud only allows certain device IDs, the readings are refused: ask Romeo to allow the new one. |
 | Save does nothing and Device settings opens | A field breaks its rule. The phone shows which field. |
 | Two mothers keep going offline and online in the web app | They have the same device ID. Give one of them a different `DEVICE_ID` in the code and upload it again. |
 | The phone leaves the hotspot after you save | This can happen when the mother changes channel. Check the LED. If it's still blinking fast after 30 seconds, join the hotspot again. |
@@ -409,7 +409,7 @@ Record the old channel, new channel, reconnection time, and the `seq` values bef
 | `WiFiManager.h: No such file or directory` | Install **WiFiManager** by **tzapu** from Library Manager. |
 | `secrets.h: No such file or directory` | Copy `mother/secrets.example.h` to `mother/secrets.h` and fill it in (section 4, step 3). |
 | `Sketch too big` when uploading the mother | Set **Tools > Partition Scheme** to **Huge APP (3MB No OTA/1MB SPIFFS)**. The mother uses about 95% of the default partition, so a small addition can push it over. |
-| The LCD shows `WiFi: Offline` while the WiFi LED is on | She's on the home WiFi but not connected to HiveMQ Cloud. See `[MQTT] Could not connect` below. |
+| The LCD shows `WiFi: Offline` while the WiFi LED is on | She's on the home WiFi but not connected to EMQX Cloud. See `[MQTT] Could not connect` below. |
 | `[MQTT] Could not connect` in the mother's log | Check `MQTT_HOST`, `MQTT_USERNAME` and `MQTT_PASSWORD` in `secrets.h`, and that the internet works. She connects only after `[TIME] Waiting for NTP...` is done, then retries every 10 seconds. Alarms and the LCD keep working, with short pauses during each try. |
 | Arduino IDE says `out of memory` | Close other apps and compile again. Your computer ran out of memory, not the ESP32. |
 | The mother can't join WiFi | Check the name and password. These boards only use **2.4 GHz**, so 5 GHz networks won't appear on the page. Turn on the router's 2.4 GHz band, or give it a separate name. If the router uses only WPA3, try WPA2 or WPA2/WPA3 mode. WiFi with a login page won't work. |
